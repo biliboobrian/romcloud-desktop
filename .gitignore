@@ -1,0 +1,10 @@
+# Dépendances et builds
+node_modules/
+build/
+
+# Secrets locaux
+.env
+
+# IDE
+.idea/
+.vscode/

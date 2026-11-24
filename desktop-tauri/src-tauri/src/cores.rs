@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn coeurs_pas_encore_essayes_apres_les_emulateurs_externes() {
         // Même liste que AFTER_EXTERNAL du serveur (core-ranking.js).
-        let server = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../server/src/core-ranking.js")).unwrap_or_default();
+        let server = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../server/src/core-ranking.js")).unwrap_or_default(); // dépôt romcloud-server, s'il est à côté
         assert!(server.is_empty() || server.contains("AFTER_EXTERNAL = ['xemu']"));
         assert!(after_external("xemu"));
         assert!(!after_external("mesen2") && !after_external("flycast"));

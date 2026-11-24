@@ -1,6 +1,6 @@
 // Mise à jour de l'application au démarrage, avec le plugin officiel de Tauri : le fichier latest.json
 // de la Release GitHub la plus récente qui en contient un (les Releases ne contiennent que les
-// applications modifiées, voir .github/workflows/desktop-tauri.yml) donne la version et
+// applications modifiées, voir .github/workflows/windows.yml) donne la version et
 // l'installeur, dont la signature est vérifiée avec la clé publique de tauri.conf.json. Sur
 // confirmation, l'installeur est téléchargé puis lancé (mode passif : barre de progression seule) et
 // RomCloud est relancé une fois à jour.
@@ -42,7 +42,7 @@ async fn installer_size(url: &str) -> u64 {
 }
 
 /// Comparaison de deux versions sur GitHub : commits entre leurs tags.
-const COMPARE: &str = "https://api.github.com/repos/biliboobrian/romCloud/compare";
+const COMPARE: &str = "https://api.github.com/repos/biliboobrian/romcloud-desktop/compare";
 
 /// Modifications depuis la version installée : messages des commits entre les deux tags, par
 /// version (de la plus récente à la plus ancienne), [{ version, items }] ; vide si GitHub ne répond pas.
@@ -91,7 +91,7 @@ fn changes_from_compare(body: &Value, latest: &str) -> Value {
 }
 
 /// Releases publiées, les plus récentes d'abord.
-const RELEASES: &str = "https://api.github.com/repos/biliboobrian/romCloud/releases?per_page=30";
+const RELEASES: &str = "https://api.github.com/repos/biliboobrian/romcloud-desktop/releases?per_page=30";
 
 /// Adresse du latest.json de la première Release (hors brouillon et préversion) qui en contient un.
 fn latest_json_url(releases: &Value) -> Option<String> {

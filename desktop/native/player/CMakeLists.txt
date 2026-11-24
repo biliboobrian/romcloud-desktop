@@ -80,8 +80,8 @@ add_executable(romcloud-player WIN32
   src/util.cpp
   src/volumekeys.cpp
   src/font8x8.c
-  # Shaders CUT, CUT2 et CUT3 : sources de LibretroDroid (Android), partagées.
-  ../../../android/libretrodroid/src/main/cpp/shadermanager.cpp
+  # Shaders CUT, CUT2 et CUT3 : copie des sources de LibretroDroid (dépôt romcloud-android).
+  src/shadermanager.cpp
 )
 target_include_directories(romcloud-player PRIVATE third_party src)
 # DLSS (dlss.cpp) : Direct3D 11, téléchargement et vérification de la signature de nvngx_dlss.dll.

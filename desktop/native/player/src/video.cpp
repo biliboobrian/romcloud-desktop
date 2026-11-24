@@ -14,8 +14,9 @@
 #include "glfunctions.h"
 #include "util.h"
 #include "vulkan.h"
-// Shaders CUT, CUT2 et CUT3 : mêmes sources que LibretroDroid (Android).
-#include "../../../../android/libretrodroid/src/main/cpp/shadermanager.h"
+// Shaders CUT, CUT2 et CUT3 : copie des sources de LibretroDroid (dépôt romcloud-android,
+// libretrodroid/src/main/cpp).
+#include "shadermanager.h"
 
 // ---------------------------------------------------------------------------
 // Fonctions OpenGL (chargées à l'exécution : opengl32.dll n'exporte que l'OpenGL 1.1 ; glfunctions.h)

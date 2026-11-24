@@ -45,7 +45,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMwMzNCQjNGREY3NzlFMjYKUldRbW5uZmZQN3N6TUxIbmZhMSt5bHZFbkEwNFRJeEVoS05NN0piaFd6TzAzaEo1RlZJeGQwZ1gK",
       "endpoints": [
-        "https://github.com/biliboobrian/romCloud/releases/latest/download/latest.json"
+        "https://github.com/biliboobrian/romcloud-desktop/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

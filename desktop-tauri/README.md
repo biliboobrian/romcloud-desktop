@@ -36,10 +36,10 @@ Tests : `cargo test` dans `src-tauri` (fonctions sans effets de bord : Chromecas
 émulateurs, cœurs, clavier, arguments du moteur, mises à jour…). Les tests de l'interface restent dans
 `desktop/test` (`criteria`, `gamepad`).
 
-Intégration continue : `.github/workflows/desktop-tauri.yml` (tests, moteur, installeur ; chaîne de
+Intégration continue : `.github/workflows/windows.yml` (tests, moteur, installeur ; chaîne de
 Visual Studio du runner) ; sur un tag `v*`, `RomCloud-Windows-<version>-tauri-x64.exe` est ajouté à la
 Release avec `latest.json` (version, adresse et signature de l'installeur), lu par la mise à jour
-automatique (`https://github.com/biliboobrian/romCloud/releases/latest/download/latest.json`). Secrets
+automatique (`https://github.com/biliboobrian/romcloud-desktop/releases/latest/download/latest.json`). Secrets
 du dépôt : `TAURI_SIGNING_PRIVATE_KEY` (contenu de la clé privée) et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Développement : `npm run dev` ; `ROMCLOUD_DEBUG_PORT=9222` ouvre les outils de débogage de WebView2
