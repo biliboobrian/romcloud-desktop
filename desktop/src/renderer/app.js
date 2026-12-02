@@ -46,6 +46,8 @@
     favorites: [], // jeux favoris, téléchargés ou non (rangée au-dessus des jeux téléchargés)
     // Manettes du moteur intégré dans la fiche du jeu (pads:event) : service du système affiché.
     pads: { key: null },
+    // Mode console : RomCloud à la place du bureau Windows (choisi pour ce compte ; actif dans cette session).
+    shell: { available: false, enabled: false, active: false, other: null },
   };
 
   // ---------------------------------------------------------------------------
@@ -80,6 +82,13 @@
     timer: 'M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61 1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.962 8.962 0 0 0 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z',
     favorite: 'm12 21.35-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z',
     favoriteBorder: 'M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z',
+    power: 'M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7A6.995 6.995 0 0 1 7.58 6.58L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z',
+    battery: 'M15.67 4H14V2h-4v2H8.33C7.6 4 7 4.6 7 5.33v15.33C7 21.4 7.6 22 8.33 22h7.33c.74 0 1.34-.6 1.34-1.33V5.33C17 4.6 16.4 4 15.67 4z',
+    batteryCharging: 'M15.67 4H14V2h-4v2H8.33C7.6 4 7 4.6 7 5.33v15.33C7 21.4 7.6 22 8.33 22h7.33c.74 0 1.34-.6 1.34-1.33V5.33C17 4.6 16.4 4 15.67 4zM11 20v-5.5H9L13 7v5.5h2L11 20z',
+    wifiOff: 'M22.99 9C19.15 5.16 13.8 3.76 8.84 4.78l2.52 2.52c3.47-.17 6.99 1.05 9.63 3.7l2-2zm-4 4a9.793 9.793 0 0 0-4.49-2.56l3.53 3.53.96-.97zM2 3.05 5.07 6.1C3.6 6.82 2.22 7.78 1 9l1.99 2c1.24-1.24 2.67-2.16 4.2-2.77l2.24 2.24A9.684 9.684 0 0 0 5 13v.01L6.99 15a7.042 7.042 0 0 1 4.92-2.06L18.98 20l1.27-1.26L3.29 1.79 2 3.05zM9 17l3 3 3-3a4.237 4.237 0 0 0-6 0z',
+    sleep: 'M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z',
+    logout: 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z',
+    desktop: 'M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z',
     pad: 'M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm4-3a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z',
   };
   const icon = (name, size = 20) => `<svg class="icon" viewBox="0 0 24 24" style="width:${size}px;height:${size}px"><path d="${ICONS[name]}"/></svg>`;
@@ -3280,6 +3289,8 @@
       <div class="line">${['name', 'rating'].map((o) => `<button class="chip${(s.gameOrder || 'name') === o ? ' selected' : ''}" data-order="${o}">${esc(t(`settings.order.${o}`))}</button>`).join('')}</div>
       <p class="muted">${esc(t('settings.gameOrderHint'))}</p>
 
+      ${shellSettingsHtml()}
+
       <h3>${esc(t('settings.storage'))}</h3>
       <label>${esc(t('settings.rootDir'))}<span class="line"><input type="text" id="rootDir" value="${esc(s.rootDir)}"><button class="btn" id="rootBrowse">${esc(t('settings.browse'))}</button></span></label>
       <p class="muted">${esc(t('settings.rootHint'))}</p>
@@ -3356,6 +3367,7 @@
     $('#detectBtn').onclick = (e) => detectEmulators(e.currentTarget);
     for (const e of emulators) bindEmulatorBlock($('#main'), e, () => renderSettings());
     bindKeyboard(keys);
+    bindShellSettings();
     $('#saveBtn').onclick = async () => {
       const before = S.settings.serverUrl + S.settings.apiKey;
       S.settings = await call(rc.settings.save, {
@@ -3508,6 +3520,132 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Mode console : RomCloud à la place du bureau Windows (voir shell_mode.rs). Plein écran, interface
+  // agrandie, barre d'état (heure, batterie, réseau) et menu d'alimentation (bouton, Start de la
+  // manette, Alt+F4), pointeur de la souris caché quand il ne bouge plus.
+  // ---------------------------------------------------------------------------
+
+  let consoleTimers = [];
+  let power = { battery: null, charging: false };
+
+  function applyConsole() {
+    const on = Boolean(S.shell.active);
+    document.body.classList.toggle('console', on);
+    $('#consoleStatus').classList.toggle('hidden', !on);
+    for (const id of consoleTimers) clearInterval(id);
+    consoleTimers = [];
+    if (!on) return;
+    paintConsoleStatus();
+    refreshPower();
+    consoleTimers.push(setInterval(paintConsoleStatus, 10_000), setInterval(refreshPower, 60_000));
+  }
+
+  async function refreshPower() {
+    power = await call(rc.shellMode.status).catch(() => power);
+    paintConsoleStatus();
+  }
+
+  function paintConsoleStatus() {
+    const root = $('#consoleStatus');
+    if (!S.shell.active) return;
+    const time = new Date().toLocaleTimeString(S.settings.effectiveLanguage || undefined, { hour: '2-digit', minute: '2-digit' });
+    const battery = power.battery == null ? ''
+      : `<span class="battery${power.battery <= 15 && !power.charging ? ' low' : ''}" title="${esc(t(power.charging ? 'shell.charging' : 'shell.battery', { n: power.battery }))}">${icon(power.charging ? 'batteryCharging' : 'battery', 20)}${power.battery} %</span>`;
+    const network = navigator.onLine ? '' : `<span class="net-off" title="${esc(t('shell.noNetwork'))}">${icon('wifiOff', 20)}</span>`;
+    root.innerHTML = `${network}${battery}<span class="clock">${esc(time)}</span>
+      <button class="icon-btn" data-action="power" title="${esc(t('shell.power'))}">${icon('power')}</button>`;
+  }
+
+  const POWER_ITEMS = [
+    ['sleep', 'sleep'],
+    ['restart', 'refresh'],
+    ['shutdown', 'power'],
+    ['logoff', 'logout'],
+    ['desktop', 'desktop'],
+  ];
+
+  function openPowerMenu() {
+    if ($('#powerMenu')) return ($('#modalRoot').innerHTML = '');
+    const root = modal({
+      title: t('shell.power'),
+      body: `<div class="power-list" id="powerMenu">${POWER_ITEMS.map(([action, ic]) => `<button class="power-item" data-power="${action}">
+          ${icon(ic, 26)}<span><strong>${esc(t(`shell.action.${action}`))}</strong><span class="muted">${esc(t(`shell.hint.${action}`))}</span></span>
+        </button>`).join('')}</div>`,
+      buttons: [{ label: t('app.cancel'), kind: 'ghost' }],
+    });
+    for (const el of $$('[data-power]', root)) {
+      el.onclick = async () => {
+        root.innerHTML = '';
+        try {
+          await call(rc.shellMode.power, el.dataset.power);
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+        }
+      };
+    }
+    $('[data-power]', root)?.focus();
+  }
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="power"]')) openPowerMenu();
+  });
+  document.addEventListener('padmenu', () => {
+    if (S.shell.active) openPowerMenu();
+  });
+  rc.shellMode.onMenu(() => openPowerMenu());
+  rc.shellMode.onUpdate((state) => {
+    S.shell = state;
+    applyConsole();
+  });
+  window.addEventListener('online', paintConsoleStatus);
+  window.addEventListener('offline', paintConsoleStatus);
+
+  // Pointeur caché après 3 s sans mouvement (mode console : on joue à la manette).
+  let cursorTimer = 0;
+  window.addEventListener('mousemove', () => {
+    document.body.classList.remove('cursor-idle');
+    clearTimeout(cursorTimer);
+    if (S.shell.active) cursorTimer = setTimeout(() => document.body.classList.add('cursor-idle'), 3000);
+  }, { passive: true });
+
+  /** Section des paramètres : RomCloud au démarrage de Windows, à la place du bureau. */
+  function shellSettingsHtml() {
+    if (!S.shell.available) return '';
+    const other = S.shell.other ? `<p class="bad">${esc(t('shell.errors.other', { program: S.shell.other }))}</p>` : '';
+    return `<h3>${esc(t('shell.section'))}</h3>
+      <label class="check"><input type="checkbox" id="shellMode"${S.shell.enabled ? ' checked' : ''}${S.shell.other ? ' disabled' : ''}> ${esc(t('shell.enable'))}</label>
+      <p class="muted">${esc(t('shell.enableHint'))}</p>
+      <p class="muted">${esc(t('shell.escapeHint'))}</p>${other}
+      <p class="muted" id="shellNote">${S.shell.enabled !== S.shell.active && !S.shell.other ? esc(t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession')) : ''}</p>`;
+  }
+
+  function bindShellSettings() {
+    const box = $('#shellMode');
+    if (!box) return;
+    box.onchange = async () => {
+      try {
+        S.shell = await call(rc.shellMode.setEnabled, box.checked);
+      } catch (err) {
+        box.checked = !box.checked;
+        toast(err.message, { type: 'error' });
+        return;
+      }
+      $('#shellNote').textContent = S.shell.enabled !== S.shell.active ? t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession') : '';
+      // Retiré pendant une session en mode console : le bureau Windows peut s'ouvrir tout de suite.
+      if (!S.shell.enabled && S.shell.active) {
+        modal({
+          title: t('shell.section'),
+          body: `<p>${esc(t('shell.openNow'))}</p>`,
+          buttons: [
+            { label: t('shell.later'), kind: 'ghost' },
+            { label: t('shell.action.desktop'), kind: 'primary', onClick: () => call(rc.shellMode.power, 'desktop').catch((err) => toast(err.message, { type: 'error' })) },
+          ],
+        });
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Démarrage
   // ---------------------------------------------------------------------------
 
@@ -3657,6 +3795,8 @@
     askUploadPending(S.connectivity.pendingSaves);
     if (S.account.signedIn) S.playtime = await call(rc.account.playtime).catch(() => ({}));
     S.peers = await call(rc.netplay.peers).catch(() => []);
+    S.shell = await call(rc.shellMode.state).catch(() => S.shell);
+    applyConsole();
     render();
     checkUpdate();
     if (S.settings.serverUrl) await loadSystems();

@@ -30,6 +30,7 @@ mod paths;
 mod relay;
 mod screencast;
 mod settings;
+mod shell_mode;
 mod shortcuts;
 mod states;
 mod storage;
@@ -56,6 +57,16 @@ fn main() {
         // Mises à jour signées (latest.json des Releases GitHub, voir updater.rs).
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![ipc::ipc, ipc::cast_chunk])
+        // Mode console : fermer la fenêtre (Alt+F4) laisserait un écran noir sans bureau ; le menu
+        // d'alimentation de l'interface s'ouvre à la place.
+        .on_window_event(|_window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if shell_mode::active() {
+                    api.prevent_close();
+                    events::emit("shellMode:menu", ());
+                }
+            }
+        })
         .setup(|app| {
             events::init(app.handle().clone());
             // Dossier RomCloud (roms, bios, system, saves, states) : ancienne organisation déplacée une fois.
@@ -76,6 +87,9 @@ fn main() {
                     ));
                 }
             }
+            // Mode console (RomCloud bureau de la session) : plein écran, sans bordure ni barre de titre.
+            let console = shell_mode::active();
+            window = window.fullscreen(console);
             window
                 .title("RomCloud")
                 .inner_size(1400.0, 880.0)
@@ -90,6 +104,11 @@ fn main() {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            if console {
+                if let Some(main) = app.get_webview_window("main") {
+                    shell_mode::apply_zoom(&main, true);
+                }
+            }
             // Barre de titre du fond de l'écran des systèmes (puis celui de l'écran affiché).
             if let Some(main) = app.get_webview_window("main") {
                 let _ = title_bar::set_color(&main, "#000000");

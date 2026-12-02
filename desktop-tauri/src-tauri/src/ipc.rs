@@ -226,6 +226,14 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         }
         "keyboard:layout" => keyboard::layout(builtin::load_keys()),
         "keyboard:save" => builtin::save_keys(&arg(a, 0))?,
+        // Mode console : RomCloud à la place du bureau Windows (voir shell_mode.rs).
+        "shellMode:state" => crate::shell_mode::state(),
+        "shellMode:setEnabled" => crate::shell_mode::set_enabled(arg(a, 0).as_bool().unwrap_or(false))?,
+        "shellMode:status" => crate::shell_mode::status(),
+        "shellMode:power" => {
+            crate::shell_mode::power(&str_arg(a, 0))?;
+            Value::Null
+        }
         "app:version" => json!(account::version()),
         "shortcut:create" => shortcuts::create(&arg(a, 0)).await?,
         "shortcut:pending" => shortcuts::take_pending(),

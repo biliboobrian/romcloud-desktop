@@ -1,15 +1,16 @@
 // Navigation dans l'interface à la manette (API Gamepad, disposition « standard » : Xbox, DualShock…).
 // Croix ou stick gauche : déplace le focus vers l'élément le plus proche dans cette direction ;
 // A : valider ; B : retour (comme Échap) ; X : fiche du jeu ; Y : recherche ; LB / RB : filtre
-// précédent / suivant ; stick droit : défilement. Ignorée quand la fenêtre n'a pas le focus (jeu
-// lancé) ou quand la page lit elle-même les manettes (classe « pad-capture » de body). Chargé par la
-// page (window.RomCloudGamepad) et par les tests (module CommonJS).
+// précédent / suivant ; Start : évènement « padmenu » (menu d'alimentation du mode console) ; stick
+// droit : défilement. Ignorée quand la fenêtre n'a pas le focus (jeu lancé) ou quand la page lit
+// elle-même les manettes (classe « pad-capture » de body). Chargé par la page
+// (window.RomCloudGamepad) et par les tests (module CommonJS).
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.RomCloudGamepad = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   /** Boutons de la disposition standard (https://w3c.github.io/gamepad/#remapping). */
-  const BTN = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
+  const BTN = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
   const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
   const DEAD_ZONE = 0.5;
   const REPEAT_DELAY = 400;
@@ -167,7 +168,7 @@
       chips[(i + step + chips.length) % chips.length].click();
     }
 
-    const ACTIONS = { [BTN.A]: activate, [BTN.B]: back, [BTN.X]: details, [BTN.Y]: search, [BTN.LB]: () => cycleFilter(-1), [BTN.RB]: () => cycleFilter(1) };
+    const ACTIONS = { [BTN.A]: activate, [BTN.B]: back, [BTN.X]: details, [BTN.Y]: search, [BTN.LB]: () => cycleFilter(-1), [BTN.RB]: () => cycleFilter(1), [BTN.START]: () => document.dispatchEvent(new CustomEvent('padmenu')) };
 
     function snapshot() {
       const pressed = new Set();
