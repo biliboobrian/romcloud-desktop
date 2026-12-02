@@ -407,12 +407,17 @@ async fn search_all(query: &str) -> Result<Value> {
     }
 }
 
-/// Teste une adresse et une clé sans modifier les réglages.
+/// Teste une adresse et une clé sans modifier les réglages. Renvoie les informations du serveur,
+/// avec « access » : systèmes permis à la clé ({ systems: null } : tous ; absent : serveur d'une
+/// version qui ne le dit pas).
 pub async fn test(server_url: &str, api_key: &str) -> Result<Value> {
     let server = settings::normalize_url(server_url);
     let key = api_key.trim().to_string();
-    let info: Value = serde_json::from_str(&request("/api/info", Some((&server, &key))).await?)?;
-    request("/api/status", Some((&server, &key))).await?;
+    let mut info: Value = serde_json::from_str(&request("/api/info", Some((&server, &key))).await?)?;
+    let status: Value = serde_json::from_str(&request("/api/status", Some((&server, &key))).await?).unwrap_or(Value::Null);
+    if let (Some(access), Some(obj)) = (status.get("access"), info.as_object_mut()) {
+        obj.insert("access".into(), access.clone());
+    }
     Ok(info)
 }
 

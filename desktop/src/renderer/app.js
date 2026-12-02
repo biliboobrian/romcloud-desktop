@@ -3314,7 +3314,13 @@
       try {
         const info = await call(rc.api.test, $('#serverUrl').value, $('#apiKey').value);
         out.className = 'good';
-        out.textContent = t('settings.connected', { name: info.name, version: info.version });
+        const connected = t('settings.connected', { name: info.name, version: info.version });
+        // Systèmes permis à la clé (clé d'accès limitée à certains systèmes) ; serveur plus ancien : rien.
+        const systems = info.access?.systems;
+        const access = !info.access ? ''
+          : systems ? t('settings.accessLimited', { n: systems.length, list: systems.map((s) => s.name).join(', ') })
+            : t('settings.accessAll');
+        out.textContent = access ? `${connected} · ${access}` : connected;
       } catch (err) {
         out.className = 'bad';
         out.textContent = err.message;
