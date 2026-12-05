@@ -3,7 +3,6 @@
 (function () {
   const rc = window.romcloud;
   const { t, errorText, formatSize } = window.I18N;
-  const Criteria = window.RomCloudCriteria;
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -30,13 +29,20 @@
     usage: { systems: {}, disk: null },
     // Page du stockage : place par système et par catégorie (storage:details).
     storage: null,
-    games: { systemId: null, list: [], downloaded: new Set(), resumable: new Set(), offline: false, loading: false, error: null, filter: 'all', query: '', criteria: {} },
+    games: { systemId: null, list: [], downloaded: new Set(), resumable: new Set(), offline: false, loading: false, error: null, query: '' },
     downloads: {}, // gameId -> { status, bytes, total, title, error }
     // Jeux à lancer à la fin de leur téléchargement, avec les options du lancement (reprise…).
     autoLaunch: new Map(),
-    route: { name: 'systems' },
+    // Écrans racines : « home » (accueil : Reprendre, Favoris, Installés) et « systems » (systèmes par
+    // constructeur), reliés par la barre du haut ; recherche globale ouverte par la loupe.
+    route: { name: 'home' },
+    homeSystemId: null, // accueil et écran Systèmes : système survolé, affiché dans la bannière
     history: [],
+    searchOpen: false,
+    homeResumable: new Set(), // jeux téléchargés, tous systèmes, avec une partie à reprendre
     focusedGameId: null,
+    // Carte précise du jeu sélectionné (rangée et jeu) : un jeu présent dans deux rangées n'encadre que celle-ci.
+    focusedCardKey: null,
     cast: { status: 'idle', device: null, error: null },
     account: { signedIn: false }, // profil du joueur sur le serveur
     playtime: {}, // temps de jeu du profil : { [gameId]: secondes }
@@ -48,6 +54,7 @@
     pads: { key: null },
     // Mode console : RomCloud à la place du bureau Windows (choisi pour ce compte ; actif dans cette session).
     shell: { available: false, enabled: false, active: false, other: null },
+    winUpdate: { data: null, searching: false, installing: false, error: null, timer: 0 }, // Mise à jour Windows (mode console)
   };
 
   // ---------------------------------------------------------------------------
@@ -70,8 +77,6 @@
     check: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z',
     error: 'M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z',
     info: 'M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z',
-    list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
-    carousel: 'M7 19h10V4H7v15zm-5-2h4V6H2v11zM18 6v11h4V6h-4z',
     filter: 'M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z',
     folder: 'M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z',
     trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
@@ -142,11 +147,17 @@
    */
   function mediaUrl(game, type, size) {
     const shot = /^screenshot(\d?)$/.exec(type);
-    const has = type === 'boxart' ? game.hasBoxart : shot ? Number(shot[1] || 1) <= screenshotCount(game) : false;
+    const has = type === 'boxart' ? game.hasBoxart : type === 'background' ? game.hasBackground : shot ? Number(shot[1] || 1) <= screenshotCount(game) : false;
     if (!has || !S.settings.serverUrl) return null;
     const sized = size ? `&size=${size}` : '';
     return withKey(`${S.settings.serverUrl}/api/games/${game.id}/media/${type}?v=${encodeURIComponent(game.updatedAt || '')}${sized}`);
   }
+
+  /**
+   * Image de fond d'un jeu (bannière, fiche) : son image de fond scrapée (fanart, en grand), sinon sa
+   * première capture, sinon sa jaquette.
+   */
+  const backdropUrl = (game) => mediaUrl(game, 'background') || mediaUrl(game, 'screenshot', 'medium') || mediaUrl(game, 'boxart', 'medium');
 
   /** Image du système, en vignette (cartes des systèmes, pastilles). */
   function systemImageUrl(system) {
@@ -238,13 +249,23 @@
   function patchGame(gameId) {
     const game = findGame(gameId);
     if (!game) return;
-    const downloaded = S.route.name === 'systems' ? S.search.downloaded : S.games.downloaded;
-    const st = statusOf(game, downloaded);
+    const st = statusOf(game, shownDownloaded());
     for (const el of $$(`[data-status="${gameId}"]`)) el.innerHTML = statusHtml(st);
     for (const el of $$(`[data-progress="${gameId}"]`)) el.outerHTML = cardBarsHtml(gameId, st);
     for (const el of $$(`[data-card="${gameId}"]`)) el.classList.toggle('remote', st.kind !== 'downloaded');
     if (S.route.name === 'game' && S.route.gameId === gameId) renderGame();
-    if (S.route.name === 'games' && S.focusedGameId === gameId) renderHero();
+    if ((S.route.name === 'games' || S.route.name === 'home' || searchMode()) && S.focusedGameId === gameId) renderHero();
+  }
+
+  /** Accueil ou systèmes (écrans racines, sans flèche de retour). */
+  const rootScreen = () => S.route.name === 'home' || S.route.name === 'systems';
+  /** Identifiants des jeux téléchargés, tous systèmes (rangées de l'accueil). */
+  const localIds = () => new Set(S.localGames.map((g) => g.id));
+
+  /** Jeux présents sur le PC parmi ceux affichés : résultats de recherche, accueil ou système ouvert. */
+  function shownDownloaded() {
+    if (rootScreen()) return S.search.query.trim() ? S.search.downloaded : localIds();
+    return S.games.downloaded;
   }
 
   function findGame(id) {
@@ -264,20 +285,99 @@
   function back() {
     // Invité d'un lobby : il ne quitte la page du lobby qu'en quittant le lobby.
     if (lobbyLocked() && S.route.name === 'lobby') return;
-    S.route = S.history.pop() || { name: 'systems' };
+    S.route = S.history.pop() || { name: 'home' };
+    render();
+  }
+
+  /** Accueil ou systèmes choisi dans la barre du haut : écran racine, historique vidé. */
+  /** Onglet Accueil / Systèmes : l'écran sans recherche (champ refermé et vidé). */
+  /**
+   * Onglets parcourus avec L / R à la manette, en boucle : Accueil, Systèmes, Paramètres, Lobby
+   * (le lobby rejoint, sinon la fenêtre des lobbies) et Profil (sa fenêtre, par-dessus l'écran).
+   */
+  const PAD_TABS = ['home', 'systems', 'settings', 'lobby', 'profile'];
+  let padTabModal = null; // fenêtre ouverte par L / R : 'profile'
+
+  /** Onglet affiché ; null si une autre fenêtre est ouverte (confirmation…) : L / R n'y font rien. */
+  function currentTab() {
+    if ($('#modalRoot').innerHTML) {
+      if (S.multiplayerOpen) return 'lobby';
+      return padTabModal === 'profile' ? 'profile' : null;
+    }
+    padTabModal = null;
+    const name = S.route.name;
+    if (name === 'games' || name === 'game') return 'systems';
+    if (name === 'storage') return 'settings';
+    return PAD_TABS.includes(name) ? name : 'home';
+  }
+
+  function switchTab(step) {
+    // Invité d'un lobby (il n'en sort qu'en le quittant), popup d'un système ouverte : rien.
+    if (lobbyLocked() || $('#setupRoot').innerHTML) return;
+    const from = currentTab();
+    if (!from) return;
+    const tabs = PAD_TABS.filter((id) => id !== 'lobby' || S.account.signedIn);
+    const i = tabs.indexOf(from);
+    const to = tabs[(i < 0 ? 0 : i + step + tabs.length) % tabs.length];
+    $('#modalRoot').innerHTML = '';
+    S.multiplayerOpen = false;
+    padTabModal = null;
+    if (to === 'lobby') {
+      if (S.lobby) go({ name: 'lobby' });
+      else showMultiplayer();
+    } else if (to === 'profile') {
+      openProfile();
+      padTabModal = 'profile';
+    } else if (to === 'settings') {
+      S.history = [];
+      go({ name: 'settings' }, { replace: true });
+    } else goRoot(to);
+  }
+
+  function goRoot(name) {
+    S.history = [];
+    S.route = { name };
+    clearTimeout(searchTimer);
+    S.searchOpen = false;
+    S.search = { query: '', results: [], downloaded: new Set(), offline: false, loading: false, error: null };
     render();
   }
 
   function render() {
     if (lobbyLocked() && S.route.name !== 'lobby') S.route = { name: 'lobby' };
-    $('#modalRoot').innerHTML = '';
-    $('#banners').innerHTML = '';
-    $('#backBtn').classList.toggle('hidden', S.route.name === 'systems');
-    document.body.classList.remove('immersive');
-    applySystemColor();
-    if (S.route.name !== 'game') stopPads();
+    // Pas de transition de la barre du haut pendant le changement d'écran : une mise en page forcée
+    // entre le retrait et le retour de ses classes (« immersive »…) la montrerait opaque, avec sa
+    // bordure, le temps de l'animation. Rétablies une fois le nouvel écran peint.
+    document.body.classList.add('switching');
+    requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove('switching')));
+    // Remise en haut avant tout changement de classe (elle force une mise en page).
     $('#main').scrollTop = 0;
-    ({ systems: renderSystems, games: renderGames, game: renderGame, settings: renderSettings, lobby: renderLobby, storage: renderStorage })[S.route.name]();
+    $('#modalRoot').innerHTML = '';
+    closeSetup();
+    $('#banners').innerHTML = '';
+    $('#backBtn').classList.toggle('hidden', rootScreen());
+    // Accueil et Systèmes gardent « immersive » : chacun le règle lui-même (pas d'état intermédiaire).
+    document.body.classList.remove('game-screen', 'settings-screen');
+    if (!rootScreen()) document.body.classList.remove('immersive');
+    applySystemColor();
+    paintMainNav();
+    if (S.route.name !== 'game') stopPads();
+    ({ home: renderHome, systems: renderSystems, games: renderGames, game: renderGame, settings: renderSettings, lobby: renderLobby, storage: renderStorage })[S.route.name]();
+  }
+
+  /**
+   * Barre du haut, à gauche : profil (avatar et nom), puis Accueil et Systèmes, soulignés sur leur
+   * écran (Systèmes aussi dans la liste des jeux d'un système).
+   */
+  function paintMainNav() {
+    const name = S.route.name;
+    const current = name === 'home' ? 'home' : name === 'systems' || name === 'games' ? 'systems' : null;
+    for (const el of $$('[data-nav]')) {
+      const on = el.dataset.nav === current;
+      el.classList.toggle('current', on);
+      if (on) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    }
   }
 
   /** Couleur donnée à la barre de titre de la fenêtre (envoyée seulement quand elle change). */
@@ -292,23 +392,43 @@
     // Lobby : couleur du système du jeu choisi, sinon fond noir (comme l'écran des systèmes).
     const lobbyColor = name === 'lobby' && S.lobby?.game ? systemById(S.lobby.game.systemId)?.color : null;
     const color = ((name === 'games' || name === 'game') && systemById(systemId)?.color) || lobbyColor;
-    document.body.classList.toggle('systems-screen', name === 'systems' || (name === 'lobby' && !lobbyColor));
+    document.body.classList.toggle('home-screen', name === 'home' || name === 'systems');
+    document.body.classList.toggle('systems-screen', name === 'systems' || name === 'home' || (name === 'lobby' && !lobbyColor));
     const style = document.body.style;
+    if (!rootScreen() || !S.homeSystemId) homeGradient(null);
     for (const [prop, light] of [['--bg', 0], ['--surface', 6], ['--surface-2', 12], ['--border', 20]]) {
       if (color && /^#[0-9a-f]{6}$/i.test(color)) style.setProperty(prop, light ? `color-mix(in srgb, ${color}, #fff ${light}%)` : color);
       else style.removeProperty(prop);
     }
-    // Barre de titre de la fenêtre : même couleur que le fond affiché.
-    const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g)?.slice(0, 3).map(Number);
-    const hex = rgb && `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
-    if (hex && hex !== titleColor && rc.window?.titleColor) {
-      titleColor = hex;
-      rc.window.titleColor(hex).catch(() => {});
+    // Barre de titre de la fenêtre : même couleur que le fond affiché. Lue après le rendu de l'écran :
+    // lire le style ici, entre le retrait et le retour de « immersive », figerait la barre du haut
+    // opaque et lancerait sa transition vers transparent (fond et bordure visibles un instant).
+    requestAnimationFrame(() => {
+      const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g)?.slice(0, 3).map(Number);
+      const hex = rgb && `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+      if (hex && hex !== titleColor && rc.window?.titleColor) {
+        titleColor = hex;
+        rc.window.titleColor(hex).catch(() => {});
+      }
+    });
+  }
+
+  /** Dégradé du fond de l'accueil : couleur du système survolé, sinon le violet habituel. */
+  function homeGradient(color) {
+    const style = document.body.style;
+    if (color && /^#[0-9a-f]{6}$/i.test(color)) {
+      style.setProperty('--grad-a', color);
+      style.setProperty('--grad-b', `color-mix(in srgb, ${color}, #000 60%)`);
+    } else {
+      style.removeProperty('--grad-a');
+      style.removeProperty('--grad-b');
     }
   }
 
   function setTopbar({ title, subtitle = '', center = '', right = '', disk = false }) {
     $('#title').textContent = title;
+    // Accueil et systèmes : pas de titre (le nom de l'application n'est plus affiché).
+    $('.title-block').classList.toggle('hidden', !title && !subtitle && !disk);
     renderDiskBar(disk ? S.usage.disk : null);
     $('#subtitle').textContent = subtitle;
     $('#topbarCenter').innerHTML = center;
@@ -348,18 +468,63 @@
   // Bouton de diffusion sur un Chromecast, placé avant celui des paramètres sur chaque écran.
   const castBtnInner = () => icon(S.cast.status === 'idle' ? 'cast' : 'castOn');
   const castBtnTitle = () => (S.cast.status === 'idle' ? t('cast.button') : t('cast.active', { name: S.cast.device?.name || '' }));
-  // Bouton du profil (à gauche de celui des paramètres) : coloré quand un joueur est connecté.
+  // Infobulle du profil (pastille avatar et nom, à gauche de la barre du haut).
   const profileTitle = () => (S.account.signedIn ? t('profile.signedInAs', { name: S.account.username }) : t('profile.button'));
-  const profileBtn = () => `<button class="icon-btn${S.account.signedIn ? ' signed-in' : ''}" data-action="profile" title="${esc(profileTitle())}">${icon('user')}</button>`;
   // Pastille « hors ligne », placée avant ces boutons sur chaque écran.
   const offlineTitle = () => [t('offline.badge'), S.connectivity.pending ? t('offline.pending', { n: S.connectivity.pending }) : ''].filter(Boolean).join(' ');
   const offlineBadge = () => `<button class="offline-badge${S.connectivity.online ? ' hidden' : ''}" data-offline data-action="reconnect" title="${esc(offlineTitle())}">${icon('cloudOff', 20)}</button>`;
-  const settingsBtn = () => offlineBadge() + `<button class="icon-btn${S.cast.status === 'idle' ? '' : ' casting'}" data-action="cast" title="${esc(castBtnTitle())}">${castBtnInner()}</button>`
-    + profileBtn()
-    + `<button class="icon-btn" data-action="settings" title="${esc(t('app.settings'))}">${icon('gear')}</button>`;
+  // Barre du haut, à droite sur chaque écran : recherche dans tous les jeux, diffusion, paramètres
+  // (le profil est à gauche, avant Accueil et Systèmes).
+  const settingsBtn = () => offlineBadge()
+    + `<button class="icon-btn" data-action="search" title="${esc(t('nav.search'))}">${icon('search')}</button>`
+    + `<button class="icon-btn${S.cast.status === 'idle' ? '' : ' casting'}" data-action="cast" title="${esc(castBtnTitle())}">${castBtnInner()}</button>`
+    + `<button class="icon-btn${S.route.name === 'settings' ? ' current' : ''}" data-action="settings" title="${esc(t('app.settings'))}">${icon('gear')}</button>`;
+
+  /** Champ de recherche globale (accueil et systèmes), affiché par la loupe ou s'il contient un texte. */
+  const globalSearchHtml = () => (S.searchOpen || S.search.query
+    ? `<input type="search" class="search-box" id="globalSearch" placeholder="${esc(t('app.searchAll'))}" value="${esc(S.search.query)}">`
+    : '');
+
+  function bindGlobalSearch() {
+    const box = $('#globalSearch');
+    if (!box) return;
+    box.oninput = (e) => setSearch(e.target.value);
+    box.onkeydown = (e) => {
+      // Échap dans un champ vide : il se referme.
+      if (e.key === 'Escape' && !box.value) {
+        e.stopPropagation();
+        S.searchOpen = false;
+        box.blur();
+        render();
+      }
+    };
+  }
+
+  /**
+   * Loupe : recherche dans les jeux du système affiché ; ailleurs dans tous les jeux, sur l'accueil (ou
+   * l'écran des systèmes s'il est affiché).
+   */
+  function openSearch() {
+    // Écran d'un système : la loupe affiche le champ de recherche de ses jeux.
+    const gameSearch = S.route.name === 'games' && $('#gameSearch');
+    if (gameSearch) {
+      gameSearch.classList.remove('hidden');
+      return gameSearch.focus();
+    }
+    S.searchOpen = true;
+    if (!rootScreen()) {
+      S.history = [];
+      S.route = { name: 'home' };
+    }
+    render();
+    $('#globalSearch')?.focus();
+  }
 
   document.addEventListener('click', (e) => {
+    const nav = e.target.closest('[data-nav]');
+    if (nav) goRoot(nav.dataset.nav);
     const el = e.target.closest('[data-action]');
+    if (el?.dataset.action === 'search') openSearch();
     if (el?.dataset.action === 'settings') go({ name: 'settings' });
     if (el?.dataset.action === 'cast') openCast();
     if (el?.dataset.action === 'profile') openProfile();
@@ -391,6 +556,11 @@
       el.classList.toggle('signed-in', S.account.signedIn);
       el.title = profileTitle();
     }
+    // Profil de la barre du haut : avatar (emoji choisi, sinon silhouette) et nom du joueur.
+    const avatar = $('#profileAvatar');
+    if (avatar) avatar.innerHTML = S.account.signedIn && S.account.avatar ? esc(S.account.avatar) : icon('user', 18);
+    const name = $('#profileName');
+    if (name) name.textContent = S.account.signedIn ? S.account.username : t('nav.signIn');
   }
 
   /** Profil et temps de jeu relus (connexion, fin de partie) ; l'écran affiché est mis à jour. */
@@ -399,6 +569,8 @@
     S.playtime = S.account.signedIn ? await call(rc.account.playtime).catch(() => ({})) : {};
     paintProfileButtons();
     if (S.route.name === 'games') renderHero();
+    // Accueil : temps de jeu de la bannière et des cartes.
+    if (S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
     if (S.route.name === 'game' && !$('#modalRoot').innerHTML) renderGame();
   }
 
@@ -538,7 +710,7 @@
 
   /** Écran affiché redessiné après un changement de connexion. */
   function rerenderLists() {
-    if (S.route.name === 'systems') renderSystems();
+    if (rootScreen()) renderRoot();
     else if (S.route.name === 'games') renderGames();
   }
 
@@ -798,7 +970,7 @@
       S.systemsError = err.message;
     }
     S.systemsLoading = false;
-    if (S.route.name === 'systems') renderSystems();
+    if (rootScreen()) renderRoot();
   }
 
   async function refreshLocalSystems() {
@@ -816,7 +988,7 @@
     clearTimeout(searchTimer);
     if (!query.trim()) {
       S.search = { query: '', results: [], downloaded: new Set(), offline: false, loading: false, error: null };
-      renderSystemsBody();
+      renderRootBody();
       return;
     }
     S.search.loading = true;
@@ -833,68 +1005,251 @@
     } catch (err) {
       S.search = { ...S.search, loading: false, error: err.message };
     }
-    if (S.route.name === 'systems') renderSystemsBody();
+    if (rootScreen()) renderRootBody();
+  }
+
+  /** Écran racine affiché, redessiné en entier ou seulement son contenu. */
+  const renderRoot = () => (S.route.name === 'home' ? renderHome() : renderSystems());
+  const renderRootBody = () => (S.route.name === 'home' ? renderHomeBody() : renderSystemsBody());
+
+  /** Boutons de droite des écrans racines : multijoueurs, actualiser, puis ceux de chaque écran. */
+  function rootTopbarRight() {
+    return `${multiplayerBtn()}<button class="icon-btn" id="refreshBtn" title="${esc(t('app.refresh'))}">${icon('refresh')}</button>${settingsBtn()}`;
+  }
+
+  function bindRootTopbar(refresh) {
+    $('#netplayBtn')?.addEventListener('click', showMultiplayer);
+    bindGlobalSearch();
+    $('#refreshBtn').onclick = () => {
+      refresh();
+      if (S.search.query) runSearch();
+    };
+  }
+
+  /** Message de l'écran racine quand il n'y a rien à montrer (serveur à régler, injoignable…) ; true s'il est affiché. */
+  function rootPlaceholder(main) {
+    if (!S.settings.serverUrl) {
+      main.innerHTML = `<div class="centered"><p>${esc(t('app.configure'))}</p><button class="btn primary" data-action="settings">${esc(t('app.settings'))}</button></div>`;
+      return true;
+    }
+    if (S.search.query.trim()) {
+      renderSearchResults();
+      return true;
+    }
+    if (S.systemsOffline) banner(t('app.offline'));
+    if (!visibleSystems().length) {
+      const text = S.systemsLoading ? t('app.loading') : S.systemsError ? t('app.unreachable', { detail: S.systemsError }) : t('app.noSystems');
+      main.innerHTML = `<div class="centered"><p>${esc(text)}</p>${S.systemsError ? `<button class="btn" data-action="settings">${esc(t('app.settings'))}</button>` : ''}</div>`;
+      return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Accueil : jeu mis en avant (capture et dégradé), puis Reprendre, Favoris et Installés
+  // ---------------------------------------------------------------------------
+
+  function renderHome() {
+    // Retour sur l'accueil : la bannière montre de nouveau un jeu (pas le système survolé avant).
+    S.homeSystemId = null;
+    homeGradient(null);
+    loadLocalGames();
+    loadFavorites();
+    if (S.systems.length) refreshHomeResumable();
+    setTopbar({ title: '', center: globalSearchHtml(), right: rootTopbarRight() });
+    bindRootTopbar(() => {
+      loadSystems();
+      loadLocalGames();
+      loadFavorites();
+    });
+    renderHomeBody();
+  }
+
+  /** Rangées de l'accueil, tous systèmes confondus (logo du système sur les cartes). */
+  function homeRows() {
+    const ids = localIds();
+    const local = S.localGames.filter((g) => systemById(g.systemId) && fitsLobby(g));
+    // Hors ligne : favoris téléchargés seulement.
+    const favorites = S.favorites.filter((g) => systemById(g.systemId) && fitsLobby(g) && (!S.systemsOffline || ids.has(g.id)));
+    return [
+      { cls: 'resume-row', title: t('row.resume'), games: local.filter((g) => S.homeResumable.has(g.id)) },
+      { cls: 'favorite-row', title: t('row.favorites'), games: favorites },
+      // Installés : sans les jeux déjà dans « Reprendre ».
+      { cls: 'local-row', title: t('row.installed'), games: local.filter((g) => !S.homeResumable.has(g.id)) },
+    ].filter((r) => r.games.length);
+  }
+
+  /** Jeux des rangées de l'accueil, sans doublon, dans l'ordre des rangées. */
+  function homeGames() {
+    const seen = new Set();
+    return homeRows().flatMap((r) => r.games).filter((g) => !seen.has(g.id) && seen.add(g.id));
+  }
+
+  function renderHomeBody() {
+    const main = $('#main');
+    $('#banners').innerHTML = '';
+    document.body.classList.remove('immersive');
+    if (rootPlaceholder(main)) return;
+    const rows = homeRows();
+    if (!rows.length) {
+      main.innerHTML = `<div class="centered"><p>${esc(t('home.empty'))}</p><button class="btn primary" data-nav="systems">${esc(t('home.browse'))}</button></div>`;
+      return;
+    }
+    const ids = localIds();
+    // Systèmes rangés par constructeur, comme l'écran Systèmes.
+    const makers = [...Object.keys(MAKERS), 'other'];
+    const systems = [...visibleSystems()].sort((a, b) => makers.indexOf(makerOf(a)) - makers.indexOf(makerOf(b)));
+    // Comme le carrousel d'un système : image du jeu mis en avant sous la barre du haut, en dégradé.
+    document.body.classList.toggle('immersive', !S.systemsOffline);
+    // Capture du jeu deux fois, calée sur la fenêtre : sous les rangées, et dans la bannière fixe
+    // (qui cache les rangées qui défilent dessous) ; les deux se raccordent.
+    main.innerHTML = `<div class="carousel home">
+      <div class="backdrop" id="backdropBg"></div>
+      <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
+      ${rows.map((r) => `<section class="row ${r.cls}"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
+        <div class="row-track">${r.games.map((g) => cardHtml(g, ids, { badge: true })).join('')}</div></section>`).join('')}
+      ${systems.length ? `<section class="row systems-row"><h3>${esc(t('nav.systems'))} <span class="count">· ${systems.length}</span></h3>
+        <div class="row-track">${systems.map(systemCardHtml).join('')}</div></section>` : ''}
+    </div>`;
+    for (const el of $$('[data-system]', main)) {
+      el.onclick = () => openSystem(el.dataset.system);
+      const select = () => S.homeSystemId !== el.dataset.system && selectHomeSystem(el.dataset.system);
+      el.addEventListener('mouseenter', select);
+      el.addEventListener('focus', select);
+    }
+    bindCarouselMouse(main);
+    renderHero();
+    bindHeroCards(main, homeGames());
+  }
+
+  /**
+   * Cartes de l'accueil, de la recherche et d'un système : survol ou focus à la manette met le jeu dans la
+   * bannière ; clic gauche ou A (✕) : reprendre la partie (sinon jouer, ou télécharger) ; clic droit,
+   * bouton ⓘ, X (□) ou, sur les écrans racines [escDetails], B (○) : fiche du jeu.
+   */
+  function bindHeroCards(main, games, { escDetails = true } = {}) {
+    const details = (g) => openGameDetail(g.systemId, g.id);
+    const primary = (g) => {
+      const system = systemById(g.systemId);
+      if (!isLobbyHost() && canResume(g)) return playChecked(system, g, { resume: true });
+      return onGameClick(system, g);
+    };
+    bindCards(main, games, details, primary);
+    for (const el of $$('.game-card[data-card]', main)) {
+      const game = games.find((g) => g.id === Number(el.dataset.card));
+      if (!game) continue;
+      const select = () => !isSelectedCard(game, el) && selectGame(game, el);
+      el.addEventListener('focus', select);
+      el.addEventListener('mouseenter', select);
+      // B (○) à la manette envoie Échap sur la carte : fiche du jeu au lieu du retour (écran racine).
+      if (!escDetails) continue;
+      el.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        details(game);
+      });
+    }
+  }
+
+  /** Jeux téléchargés (tous systèmes) avec une partie à reprendre : rangée « Reprendre » de l'accueil. */
+  async function refreshHomeResumable() {
+    const bySystem = new Map();
+    for (const g of S.localGames) {
+      const system = systemById(g.systemId);
+      if (system) bySystem.set(system, [...(bySystem.get(system) || []), g]);
+    }
+    const ids = new Set();
+    await Promise.all([...bySystem].map(async ([system, games]) => {
+      for (const id of await call(rc.launcher.resumableIds, system, games).catch(() => [])) ids.add(id);
+    }));
+    const sig = (set) => [...set].sort((a, b) => a - b).join(',');
+    const changed = sig(ids) !== sig(S.homeResumable);
+    S.homeResumable = ids;
+    if (changed && S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Systèmes, rangés par constructeur
+  // ---------------------------------------------------------------------------
+
+  /** Constructeur de chaque système (identifiants des plateformes du serveur). */
+  const MAKERS = {
+    Nintendo: 'nes fds snes snesmsu1 satellaview n64 gb gbc gba nds ndsi 3ds gc wii wiiware wiiu switch switch2 virtualboy pokemini gw',
+    Sega: 'master sms gamegear sg1000 genesis genesismsu megadrive segacd sega32x saturn dreamcast',
+    Sony: 'psx ps1 ps2 ps3 ps4 ps5 psp vita',
+    Microsoft: 'xbox xbox360',
+    NEC: 'tg16 tgcd pcengine pcfx supergrafx pc88 pc98',
+    SNK: 'neogeo neogeocd ngp ngpc',
+    Atari: 'atari2600 atari5200 atari7800 atarist lynx jaguar jaguarcd',
+    Bandai: 'ws wsc',
+    Arcade: 'arcade mame fbneo cps1 cps2 cps3 naomi atomiswave',
+    computers: 'pc windows dos amiga appleii bbcmicro c64 cpc gx4000 msx plus4 vic20 x1 x68000 zx81 zxspectrum scummvm',
+  };
+  const MAKER_OF = Object.fromEntries(Object.entries(MAKERS).flatMap(([maker, ids]) => ids.split(' ').map((id) => [id, maker])));
+  const makerOf = (s) => MAKER_OF[String(s.id).toLowerCase()] || MAKER_OF[String(s.shortname).toLowerCase()] || 'other';
+  const makerLabel = (maker) => (maker === 'computers' ? t('maker.computers') : maker === 'other' ? t('maker.other') : maker);
+
+  /** Carte d'un système : image (ou sigle) sur sa couleur, nom, nombre de jeux, taille, place sur ce PC. */
+  function systemCardHtml(s) {
+    const img = systemImageUrl(s);
+    const color = /^#[0-9a-f]{6}$/i.test(s.color || '') ? ` style="--card:${s.color}"` : '';
+    return `<div class="system-card" data-system="${esc(s.id)}"${color}>
+      <div class="img">${img ? `<img src="${esc(img)}" alt="">` : `<span class="short">${esc(s.shortname.toUpperCase())}</span>`}</div>
+      <div class="info"><div class="name">${esc(s.name)}</div>
+      <div class="muted">${esc(t('app.games', { n: s.gameCount }))} · ${esc(formatSize(s.totalSize))}</div>
+      ${S.usage.systems[s.id] ? `<div class="small on-pc">${esc(t('app.onPc', { size: formatSize(S.usage.systems[s.id]) }))}</div>` : ''}</div>
+    </div>`;
   }
 
   function renderSystems() {
     loadUsage();
-    loadLocalGames();
-    loadFavorites();
     setTopbar({
-      title: 'RomCloud',
+      title: '',
       disk: true,
       subtitle: S.systems.length ? t('app.games', { n: S.systems.reduce((n, s) => n + s.gameCount, 0) }) : '',
-      center: `<input type="search" class="search-box" id="globalSearch" placeholder="${esc(t('app.searchAll'))}" value="${esc(S.search.query)}">`,
-      right: `${multiplayerBtn()}<button class="icon-btn" id="refreshBtn" title="${esc(t('app.refresh'))}">${icon('refresh')}</button>${settingsBtn()}`,
+      center: globalSearchHtml(),
+      right: rootTopbarRight(),
     });
-    $('#netplayBtn')?.addEventListener('click', showMultiplayer);
-    $('#globalSearch').oninput = (e) => setSearch(e.target.value);
-    $('#refreshBtn').onclick = () => {
-      loadSystems();
-      if (S.search.query) runSearch();
-    };
+    bindRootTopbar(loadSystems);
     renderSystemsBody();
   }
 
   function renderSystemsBody() {
     const main = $('#main');
     $('#banners').innerHTML = '';
-    if (!S.settings.serverUrl) {
-      main.innerHTML = `<div class="centered"><p>${esc(t('app.configure'))}</p><button class="btn primary" data-action="settings">${esc(t('app.settings'))}</button></div>`;
-      return;
+    document.body.classList.remove('immersive');
+    if (rootPlaceholder(main)) return;
+    // Comme l'accueil : système survolé dans la bannière, fond au dégradé de sa couleur, une rangée
+    // par constructeur ; mêmes molette et navigation à la manette.
+    document.body.classList.add('home-screen');
+    document.body.classList.toggle('immersive', !S.systemsOffline);
+    const order = [...Object.keys(MAKERS), 'other'];
+    const groups = new Map(order.map((m) => [m, []]));
+    for (const s of visibleSystems()) groups.get(makerOf(s)).push(s);
+    const rows = [...groups].filter(([, list]) => list.length);
+    main.innerHTML = `<div class="carousel home">
+      <div class="backdrop" id="backdropBg"></div>
+      <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
+      ${rows.map(([maker, list]) => `<section class="row maker-row"><h3>${esc(makerLabel(maker))} <span class="count">· ${list.length}</span></h3>
+        <div class="row-track">${list.map(systemCardHtml).join('')}</div></section>`).join('')}
+    </div>`;
+    for (const el of $$('[data-system]', main)) {
+      el.onclick = () => openSystem(el.dataset.system);
+      const select = () => S.homeSystemId !== el.dataset.system && selectHomeSystem(el.dataset.system);
+      el.addEventListener('mouseenter', select);
+      el.addEventListener('focus', select);
     }
-    if (S.search.query.trim()) return renderSearchResults();
-    if (S.systemsOffline) banner(t('app.offline'));
-    const systems = visibleSystems();
-    if (!systems.length) {
-      const text = S.systemsLoading ? t('app.loading') : S.systemsError ? t('app.unreachable', { detail: S.systemsError }) : t('app.noSystems');
-      main.innerHTML = `<div class="centered"><p>${esc(text)}</p>${S.systemsError ? `<button class="btn" data-action="settings">${esc(t('app.settings'))}</button>` : ''}</div>`;
-      return;
-    }
-    // Jeux favoris puis téléchargés, tous systèmes confondus (comme la recherche, avec le logo du
-    // système) ; hors ligne : favoris téléchargés seulement.
-    const local = S.localGames.filter((g) => systemById(g.systemId) && fitsLobby(g));
-    const localIds = new Set(S.localGames.map((g) => g.id));
-    const favorites = S.favorites.filter((g) => systemById(g.systemId) && fitsLobby(g) && (!S.systemsOffline || localIds.has(g.id)));
-    const gamesRow = (cls, title, games) => games.length ? `<section class="row ${cls}"><h3>${esc(title)} <span class="count">· ${games.length}</span></h3>
-      <div class="row-track">${games.map((g) => cardHtml(g, localIds, { badge: true })).join('')}</div></section>` : '';
-    main.innerHTML = `${gamesRow('favorite-row', t('row.favorites'), favorites)}${gamesRow('local-row', t('row.downloaded'), local)}<div class="page"><div class="systems-grid">${systems.map((s) => {
-      const img = systemImageUrl(s);
-      const color = /^#[0-9a-f]{6}$/i.test(s.color || '') ? ` style="--card:${s.color}"` : '';
-      return `<div class="system-card" data-system="${esc(s.id)}"${color}>
-        <div class="img">${img ? `<img src="${esc(img)}" alt="">` : `<span class="short">${esc(s.shortname.toUpperCase())}</span>`}</div>
-        <div class="info"><div class="name">${esc(s.name)}</div>
-        <div class="muted">${esc(t('app.games', { n: s.gameCount }))} · ${esc(formatSize(s.totalSize))}</div>
-        ${S.usage.systems[s.id] ? `<div class="small on-pc">${esc(t('app.onPc', { size: formatSize(S.usage.systems[s.id]) }))}</div>` : ''}</div>
-      </div>`;
-    }).join('')}</div></div>`;
-    for (const el of $$('[data-system]', main)) el.onclick = () => openSystem(el.dataset.system);
-    for (const [cls, games] of [['favorite-row', favorites], ['local-row', local]]) {
-      const row = $(`.${cls}`, main);
-      if (!row) continue;
-      bindCards(row, games, (g) => openGameDetail(g.systemId, g.id));
-      bindTrackDrag($('.row-track', row));
-    }
+    bindCarouselMouse(main);
+    // Système choisi avant (retour d'un système, survol sur l'accueil), sinon le premier ; sa rangée
+    // revient en haut et sa carte en vue.
+    const card = $$('[data-system]', main).find((el) => el.dataset.system === S.homeSystemId) || $('[data-system]', main);
+    selectHomeSystem(card.dataset.system);
+    const row = card.closest('.row');
+    if (row !== $('.row', main)) main.scrollTop = row.offsetTop - $('.carousel-head', main).offsetHeight;
+    const track = card.closest('.row-track');
+    const left = card.getBoundingClientRect().left - track.getBoundingClientRect().left + track.scrollLeft;
+    track.scrollLeft = Math.max(0, left - (track.clientWidth - card.offsetWidth) / 2);
   }
 
   /** Jeux favoris (rangée de la page des systèmes) : ceux du profil, sinon ceux de ce PC ; réaffichée s'ils changent. */
@@ -907,7 +1262,7 @@
     const sig = (list) => JSON.stringify(list.map((g) => [g.id, g.updatedAt, g.hasBoxart, g.title]));
     const same = sig(games) === sig(S.favorites);
     S.favorites = games;
-    if (!same && S.route.name === 'systems' && !S.search.query.trim()) renderSystemsBody();
+    if (!same && S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
   }
 
   /** Ajoute le jeu aux favoris, ou l'en retire (fiche du jeu). */
@@ -931,31 +1286,74 @@
       const sig = (list) => JSON.stringify(list.map((g) => [g.id, g.updatedAt, g.hasBoxart, g.title]));
       const same = sig(games) === sig(S.localGames);
       S.localGames = games;
-      if (!same && S.route.name === 'systems' && !S.search.query.trim()) renderSystemsBody();
+      if (!same) refreshHomeResumable();
+      if (!same && S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
     };
     await show();
     if (await call(rc.library.refreshDownloaded).catch(() => false)) await show();
   }
 
+  /** Recherche affichée (accueil ou systèmes, champ rempli) : rangées par système, comme l'accueil. */
+  const searchMode = () => rootScreen() && !!S.search.query.trim();
+
+  /** Résultats de la recherche jouables ici (hors ligne : seulement ceux présents sur le PC). */
+  function searchGames() {
+    const s = S.search;
+    return (s.offline ? s.results.filter((g) => s.downloaded.has(g.id)) : s.results).filter((g) => systemById(g.systemId) && fitsLobby(g));
+  }
+
+  /** Une rangée par système des résultats, systèmes rangés par constructeur (comme l'écran Systèmes). */
+  function searchRows() {
+    const games = searchGames();
+    const makers = [...Object.keys(MAKERS), 'other'];
+    const systems = visibleSystems().filter((sys) => games.some((g) => g.systemId === sys.id))
+      .sort((a, b) => makers.indexOf(makerOf(a)) - makers.indexOf(makerOf(b)));
+    return systems.map((sys) => ({ cls: 'system-row', title: sys.name, games: games.filter((g) => g.systemId === sys.id) }));
+  }
+
+  /**
+   * Résultats de la recherche présentés comme l'accueil : jeu survolé dans la bannière sur son image en
+   * dégradé, une rangée par système, mêmes clics, molette et navigation à la manette.
+   */
   function renderSearchResults() {
     const main = $('#main');
     const s = S.search;
     if (s.offline) banner(t('app.searchOffline'));
-    // Hors ligne : seuls les jeux présents sur le PC peuvent être lancés.
-    const results = (s.offline ? s.results.filter((g) => s.downloaded.has(g.id)) : s.results).filter(fitsLobby);
-    if (!results.length) {
+    S.homeSystemId = null;
+    homeGradient(null);
+    document.body.classList.add('home-screen');
+    const rows = searchRows();
+    if (!rows.length) {
+      document.body.classList.remove('immersive');
       const text = s.loading ? t('app.loading') : s.error ? s.error : t('app.searchNone', { q: s.query });
       main.innerHTML = `<div class="centered"><p>${esc(text)}</p></div>`;
       return;
     }
-    main.innerHTML = `<div class="page"><p class="muted">${esc(t('app.searchResults', { n: results.length, q: s.query }))}</p>
-      <div class="cards-grid">${results.map((g) => cardHtml(g, s.downloaded, { badge: true })).join('')}</div></div>`;
-    bindCards(main, results, (g) => openGameDetail(g.systemId, g.id));
+    document.body.classList.toggle('immersive', !s.offline);
+    main.innerHTML = `<div class="carousel home">
+      <div class="backdrop" id="backdropBg"></div>
+      <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
+      ${rows.map((r) => `<section class="row ${r.cls}"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
+        <div class="row-track">${r.games.map((g) => cardHtml(g, s.downloaded, { badge: true })).join('')}</div></section>`).join('')}
+    </div>`;
+    main.scrollTop = 0;
+    bindCarouselMouse(main);
+    renderHero();
+    bindHeroCards(main, searchGames());
   }
 
   // ---------------------------------------------------------------------------
   // Cartes et lignes de jeux
   // ---------------------------------------------------------------------------
+
+  /** Note du jeu en 5 étoiles, remplies au prorata (3,5 : trois étoiles et demie) ; vide sans note. */
+  function starsHtml(game) {
+    const r = Number(game?.rating);
+    if (game?.rating == null || !Number.isFinite(r) || r <= 0) return '';
+    const v = Math.min(5, r);
+    const label = esc(t('detail.rating', { v: `${v.toFixed(1)} / 5` }));
+    return `<span class="stars" title="${label}" aria-label="${label}"><span class="on" style="width:${(v / 5) * 100}%">★★★★★</span>★★★★★</span>`;
+  }
 
   function cardHtml(game, downloaded, { badge = false } = {}) {
     const st = statusOf(game, downloaded);
@@ -971,7 +1369,7 @@
         ${cardBarsHtml(game.id, st)}
       </div>
       <div class="title">${esc(game.title)}${multiBadge(game)}</div>
-      <div class="meta">${esc([year(game), partsSummary(game), sizeLabel(game)].filter(Boolean).join(' · '))}</div>
+      <div class="meta">${starsHtml(game)}${esc([year(game), partsSummary(game), sizeLabel(game)].filter(Boolean).join(' · '))}</div>
     </div>`;
   }
 
@@ -983,7 +1381,7 @@
     const byId = new Map(games.map((g) => [g.id, g]));
     for (const el of $$('[data-card]', root)) {
       const game = byId.get(Number(el.dataset.card));
-      el.onclick = (e) => (e.target.closest('[data-info]') ? onDetails(game) : onClick(game));
+      el.onclick = (e) => (e.target.closest('[data-info]') ? onDetails(game) : onClick(game, el));
       el.oncontextmenu = (e) => {
         e.preventDefault();
         onDetails(game);
@@ -991,11 +1389,58 @@
     }
   }
 
-  /** Jeu du carrousel affiché dans la bannière ; sa carte est encadrée. */
-  function selectGame(game) {
+  /**
+   * Système de l'accueil ou de l'écran Systèmes affiché dans la bannière (survol, focus à la manette) :
+   * constructeur, nombre de jeux et nom ; fond au dégradé de sa couleur, sans image ; sa carte est encadrée.
+   */
+  function selectHomeSystem(systemId) {
+    const system = systemById(systemId);
+    const hero = $('#hero');
+    if (!system || !hero) return;
+    S.homeSystemId = systemId;
+    for (const el of $$('.game-card[data-card]', $('#main'))) el.classList.remove('selected');
+    for (const el of $$('.system-card[data-system]', $('#main'))) el.classList.toggle('selected', el.dataset.system === systemId);
+    for (const el of $$('#backdrop, #backdropBg')) el.innerHTML = '';
+    homeGradient(system.color);
+    hero.innerHTML = `<div class="home-hero">
+      <div class="kicker"><span class="sys">${esc(makerLabel(makerOf(system)))}</span><span>${esc(t('app.games', { n: system.gameCount }))}</span></div>
+      <h2>${esc(system.name)}</h2>
+    </div>`;
+  }
+
+  /** Clé d'une carte de jeu : sa rangée (rang dans l'écran) et son jeu. */
+  function cardKey(el) {
+    const row = el.closest('.row');
+    return `${row ? $$('.row', $('#main')).indexOf(row) : -1}:${el.dataset.card}`;
+  }
+
+  /**
+   * Carte déjà sélectionnée (même jeu, même rangée, aucun système survolé à l'accueil) : pas de nouvelle
+   * sélection. Retour d'un système vers le jeu sélectionné avant : le jeu reprend la bannière.
+   */
+  const isSelectedCard = (game, el) => !(rootScreen() && S.homeSystemId) &&S.focusedGameId === game.id && (!el || S.focusedCardKey === cardKey(el));
+
+  /**
+   * Encadre une seule carte du jeu [gameId] : celle choisie (rangée retenue), sinon la première ; les
+   * rangées sont indépendantes, le même jeu dans une autre rangée n'est pas encadré.
+   */
+  function markSelectedCard(gameId) {
+    const cards = $$('.game-card[data-card]', $('#main'));
+    const same = cards.filter((el) => Number(el.dataset.card) === gameId);
+    const chosen = (S.focusedCardKey && same.find((el) => cardKey(el) === S.focusedCardKey)) || same[0];
+    for (const el of cards) el.classList.toggle('selected', el === chosen);
+  }
+
+  /** Jeu du carrousel affiché dans la bannière ; sa carte [el] (sinon la première du jeu) est encadrée. */
+  function selectGame(game, el = null) {
+    if (S.homeSystemId && rootScreen()) {
+      S.homeSystemId = null;
+      homeGradient(null);
+      for (const card of $$('.system-card.selected', $('#main'))) card.classList.remove('selected');
+    }
     S.focusedGameId = game.id;
+    S.focusedCardKey = el ? cardKey(el) : null;
     renderHero();
-    for (const el of $$('.game-card[data-card]', $('#main'))) el.classList.toggle('selected', Number(el.dataset.card) === game.id);
   }
 
   // ---------------------------------------------------------------------------
@@ -1004,8 +1449,9 @@
 
   function openSystem(systemId) {
     if (S.games.systemId !== systemId) {
-      S.games = { systemId, list: [], downloaded: new Set(), resumable: new Set(), offline: false, loading: true, error: null, filter: 'all', query: '', criteria: {} };
+      S.games = { systemId, list: [], downloaded: new Set(), resumable: new Set(), offline: false, loading: true, error: null, query: '' };
       S.focusedGameId = null;
+      S.focusedCardKey = null;
     }
     go({ name: 'games', systemId });
     loadGames();
@@ -1052,10 +1498,7 @@
     return S.games.list.filter((g) => {
       if (!fitsLobby(g)) return false; // lobby : jeux à assez de joueurs pour ses membres
       if (q && !g.title.toLowerCase().includes(q) && !g.fileName.toLowerCase().includes(q)) return false;
-      if (!Criteria.matches(g, S.games.criteria)) return false;
       if (S.games.offline) return S.games.downloaded.has(g.id); // hors ligne : jeux du PC seulement
-      if (S.games.filter === 'downloaded') return S.games.downloaded.has(g.id);
-      if (S.games.filter === 'remote') return !S.games.downloaded.has(g.id);
       return true;
     });
   }
@@ -1080,11 +1523,18 @@
     return rows;
   }
 
-  function featured(games) {
+  /** Jeux de la bannière, téléchargés et à reprendre : accueil (tous systèmes) ou système affiché. */
+  function heroContext() {
+    if (searchMode()) return { games: searchGames(), downloaded: S.search.downloaded, resumable: S.homeResumable };
+    if (S.route.name === 'home') return { games: homeGames(), downloaded: localIds(), resumable: S.homeResumable };
+    return { games: visibleGames(), downloaded: S.games.downloaded, resumable: S.games.resumable };
+  }
+
+  function featured(games, downloaded = heroContext().downloaded) {
     const by = (list) => list.sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''))[0];
     return games.find((g) => g.id === S.focusedGameId)
-      || by(games.filter((g) => g.hasScreenshot && S.games.downloaded.has(g.id)))
-      || by(games.filter((g) => g.hasScreenshot))
+      || by(games.filter((g) => (g.hasBackground || g.hasScreenshot) && downloaded.has(g.id)))
+      || by(games.filter((g) => g.hasBackground || g.hasScreenshot))
       || by(games.filter((g) => g.hasBoxart))
       || games[0];
   }
@@ -1093,83 +1543,33 @@
   // Recherche avancée (genre, décennie, joueurs, région, note, éditeur)
   // ---------------------------------------------------------------------------
 
-  /** Bouton « Filtres » de la barre du haut (absent si les jeux n'ont aucune information). */
-  function criteriaChip() {
-    if (Criteria.isEmpty(Criteria.facets(S.games.list))) return '';
-    const n = Criteria.count(S.games.criteria);
-    return `<button class="chip${n ? ' selected' : ''}" id="criteriaBtn">${icon('filter', 16)} ${esc(n ? t('criteria.count', { n }) : t('criteria.title'))}</button>`;
-  }
-
-  /** Libellé d'une valeur de critère. */
-  function criteriaLabel(key, value) {
-    if (key === 'decade') return t('criteria.decadeValue', { n: value });
-    if (key === 'players') return t(`criteria.players.${value}`);
-    if (key === 'minRating') return t('criteria.ratingValue', { n: value });
-    return value;
-  }
-
-  /** Fenêtre « Filtres » : une rangée de puces par critère ; un appui choisit, un second retire. */
-  function openCriteria() {
-    const facets = Criteria.facets(S.games.list);
-    const c = S.games.criteria;
-    const sections = Criteria.KEYS.filter((k) => facets[k].length).map((k) => `<div class="criteria-section">
-        <h4>${esc(t(`criteria.${k}`))}</h4>
-        <div class="criteria-values">${facets[k].map((v, i) => `<button class="chip${c[k] === v ? ' selected' : ''}" data-key="${k}" data-index="${i}">${esc(criteriaLabel(k, v))}</button>`).join('')}</div>
-      </div>`).join('');
-    const update = (next) => {
-      S.games.criteria = next;
-      renderGames();
-      openCriteria();
-    };
-    const root = modal({
-      title: t('criteria.title'),
-      body: sections,
-      buttons: [
-        { label: t('criteria.reset'), kind: 'ghost', left: true, keepOpen: true, onClick: () => update({}) },
-        { label: t('app.close'), kind: 'primary' },
-      ],
-    });
-    for (const el of $$('[data-key]', root)) {
-      el.onclick = () => {
-        const key = el.dataset.key;
-        const value = facets[key][Number(el.dataset.index)];
-        update({ ...c, [key]: c[key] === value ? undefined : value });
-      };
-    }
-  }
-
   function renderGames() {
     const system = systemById(S.route.systemId);
-    const f = S.games.filter;
-    const view = S.settings.view;
     setTopbar({
       title: system?.name || '',
       subtitle: t('games.subtitle', { n: S.games.list.length, d: S.games.downloaded.size }),
       center: `<div class="games-toolbar">
-        ${(S.games.offline ? [] : ['all', 'downloaded', 'remote']).map((k) => `<button class="chip${f === k ? ' selected' : ''}" data-filter="${k}">${esc(t(`filter.${k}`))}</button>`).join('')}
-        ${criteriaChip()}
-        <input type="search" class="search-box" id="gameSearch" placeholder="${esc(t('games.search'))}" value="${esc(S.games.query)}" style="width:240px">
+        <input type="search" class="search-box${S.games.query ? '' : ' hidden'}" id="gameSearch" placeholder="${esc(t('games.search'))}" value="${esc(S.games.query)}" style="width:240px">
       </div>`,
-      right: `<button class="icon-btn" id="viewBtn" title="${esc(t(view === 'list' ? 'games.carousel' : 'games.list'))}">${icon(view === 'list' ? 'carousel' : 'list')}</button>
+      right: `${multiplayerBtn()}<button class="icon-btn" id="setupBtn" title="${esc(t('setup.button'))}">${icon('pad')}</button>
         <button class="icon-btn" id="refreshBtn" title="${esc(t('app.refresh'))}">${icon('refresh')}</button>${settingsBtn()}`,
     });
-    for (const el of $$('[data-filter]')) {
-      el.onclick = () => {
-        S.games.filter = el.dataset.filter;
-        renderGames();
-      };
-    }
-    const criteriaBtn = $('#criteriaBtn');
-    if (criteriaBtn) criteriaBtn.onclick = openCriteria;
-    $('#gameSearch').oninput = (e) => {
+    // Recherche dans le système : champ caché, affiché par la loupe ; vide, il se cache en le quittant
+    // (Échap, B à la manette, clic ailleurs).
+    const gameSearch = $('#gameSearch');
+    gameSearch.oninput = (e) => {
       S.games.query = e.target.value;
       renderGamesBody();
     };
-    $('#viewBtn').onclick = async () => {
-      S.settings = await call(rc.settings.save, { view: view === 'list' ? 'carousel' : 'list' });
-      renderGames();
+    gameSearch.onkeydown = (e) => {
+      if (e.key !== 'Escape' || gameSearch.value) return;
+      e.stopPropagation();
+      gameSearch.blur();
     };
+    gameSearch.onblur = () => { if (!gameSearch.value) gameSearch.classList.add('hidden'); };
     $('#refreshBtn').onclick = loadGames;
+    $('#setupBtn').onclick = () => openSystemSetup(S.route.systemId);
+    $('#netplayBtn')?.addEventListener('click', showMultiplayer);
     renderGamesBody();
   }
 
@@ -1179,68 +1579,28 @@
     if (S.games.offline) banner(t('app.offline'));
     $('#subtitle').textContent = t('games.subtitle', { n: S.games.list.length, d: S.games.downloaded.size });
     const games = visibleGames();
-    // Carrousel sans bandeau : l'image de fond monte sous la barre du haut.
-    document.body.classList.toggle('immersive', games.length > 0 && S.settings.view !== 'list' && !S.games.offline);
+    // Carrousel : comme l'accueil (image du jeu en fondu vers le dégradé de la couleur du système,
+    // barre du haut transparente), aussi pendant le chargement ou sans jeu (pas de fond uni).
+    document.body.classList.toggle('immersive', !S.games.offline);
+    document.body.classList.add('home-screen', 'systems-screen');
+    homeGradient(systemById(S.route.systemId)?.color);
     if (!games.length) {
-      const text = S.games.loading ? t('app.loading') : S.games.error
-        || (S.games.list.length && Criteria.count(S.games.criteria) ? t('criteria.none') : t('games.none'));
+      const text = S.games.loading ? t('app.loading') : S.games.error || t('games.none');
       main.innerHTML = `<div class="centered"><p>${esc(text)}</p></div>`;
       return;
     }
-    if (S.settings.view === 'list') {
-      main.innerHTML = `<div class="page"><div class="list">${games.map((g) => {
-        const cover = mediaUrl(g, 'boxart', 'thumb');
-        return `<div class="list-row" data-card="${g.id}">
-          <div class="thumb">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ''}</div>
-          <div class="main"><div class="t">${esc(g.title)}${multiBadge(g)}</div>
-            <div class="muted">${esc([year(g), g.genre, partsSummary(g), sizeLabel(g)].filter(Boolean).join(' · '))}</div></div>
-          <div class="status" data-status="${g.id}">${statusHtml(statusOf(g, S.games.downloaded))}</div>
-          ${isLobbyHost()
-            ? (playKind(g) ? `<button class="btn primary" data-lobby-set="${g.id}">${icon('group', 18)} ${esc(t('lobby.setGame'))}</button>` : '')
-            : canResume(g) ? `<button class="btn primary" data-resume="${g.id}">${icon('play', 18)} ${esc(t('action.resume'))}</button>` : ''}
-          <button class="icon-btn" data-info="${g.id}" title="${esc(t('action.details'))}">${icon('info')}</button>
-        </div>`;
-      }).join('')}</div></div>`;
-    } else {
-      const rows = S.games.query.trim() ? [{ title: S.games.query, games }] : carouselRows(games, S.games.downloaded);
-      // Bannière fixe en haut (image, jaquette, nom, description) : les rangées défilent dessous.
-      main.innerHTML = `<div class="carousel">
-        <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
-        ${rows.map((r) => `<section class="row"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
-          <div class="row-track">${r.games.map((g) => cardHtml(g, S.games.downloaded)).join('')}</div></section>`).join('')}
-      </div>`;
-      bindCarouselMouse(main);
-      renderHero();
-    }
-    const details = (g) => openGameDetail(g.systemId, g.id);
-    // Carrousel : clic sur un jeu -> affiché dans la bannière ; liste : fiche du jeu.
-    bindCards(main, games, details, S.settings.view === 'list' ? details : selectGame);
-    if (S.settings.view !== 'list') {
-      // Manette : le jeu sélectionné s'affiche dans la bannière ; A passe à son bouton « Jouer ».
-      for (const el of $$('.game-card[data-card]', main)) {
-        const game = games.find((g) => g.id === Number(el.dataset.card));
-        el.addEventListener('focus', () => S.focusedGameId !== game.id && selectGame(game));
-        el.addEventListener('padactivate', (e) => {
-          e.preventDefault();
-          selectGame(game);
-          ($('#heroResume') || $('#heroMain'))?.focus();
-        });
-      }
-    }
-    for (const el of $$('[data-resume]', main)) {
-      const game = games.find((g) => g.id === Number(el.dataset.resume));
-      el.onclick = (e) => {
-        e.stopPropagation(); // pas la fiche du jeu (clic sur la ligne)
-        playChecked(systemById(game.systemId), game, { resume: true });
-      };
-    }
-    for (const el of $$('[data-lobby-set]', main)) {
-      const game = games.find((g) => g.id === Number(el.dataset.lobbySet));
-      el.onclick = (e) => {
-        e.stopPropagation();
-        setLobbyGame(game);
-      };
-    }
+    const rows = S.games.query.trim() ? [{ title: S.games.query, games }] : carouselRows(games, S.games.downloaded);
+    // Bannière fixe en haut (image du jeu, système, titre) : les rangées défilent dessous.
+    main.innerHTML = `<div class="carousel home">
+      <div class="backdrop" id="backdropBg"></div>
+      <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
+      ${rows.map((r) => `<section class="row"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
+        <div class="row-track">${r.games.map((g) => cardHtml(g, S.games.downloaded)).join('')}</div></section>`).join('')}
+    </div>`;
+    bindCarouselMouse(main);
+    renderHero();
+    // Comme l'accueil (B garde le retour).
+    bindHeroCards(main, games, { escDetails: false });
   }
 
   /**
@@ -1274,6 +1634,20 @@
     }, { passive: false });
 
     for (const track of $$('.row-track', main)) bindTrackDrag(track);
+
+    // Place sous la dernière rangée pour qu'elle aussi puisse monter juste sous la bannière (cran de la
+    // molette) ; recalculée quand la fenêtre, la bannière (titre plus long) ou les rangées changent de taille.
+    const last = rows[rows.length - 1];
+    const fit = () => {
+      if (!carousel.isConnected) return observer.disconnect();
+      const below = parseFloat(getComputedStyle(carousel).paddingBottom) || 0;
+      const content = carousel.offsetHeight - below;
+      const needed = main.clientHeight - (head ? head.offsetHeight : 0) - (content - last.offsetTop);
+      carousel.style.paddingBottom = `${Math.max(0, Math.ceil(needed))}px`;
+    };
+    const observer = new ResizeObserver(fit);
+    for (const el of [main, head, last].filter(Boolean)) observer.observe(el);
+    fit();
   }
 
   /** Clic maintenu dans une rangée : glissée de côté, avec un peu d'élan au lâcher. */
@@ -1330,51 +1704,45 @@
   }
 
   /** Partie sauvegardée dans le moteur intégré pour ce jeu téléchargé. */
-  const canResume = (game) => S.games.resumable.has(game.id) && statusOf(game, S.games.downloaded).kind === 'downloaded';
+  const canResume = (game, ctx = heroContext()) => ctx.resumable.has(game.id) && statusOf(game, ctx.downloaded).kind === 'downloaded';
 
   function renderHero() {
     const hero = $('#hero');
     if (!hero) return;
-    const game = featured(visibleGames());
+    // Accueil, système survolé : il reste dans la bannière.
+    if (rootScreen() && S.homeSystemId && !searchMode()) return selectHomeSystem(S.homeSystemId);
+    const ctx = heroContext();
+    const game = featured(ctx.games, ctx.downloaded);
     if (!game) return;
-    for (const el of $$('.game-card[data-card]', $('#main'))) el.classList.toggle('selected', Number(el.dataset.card) === game.id);
-    const shot = mediaUrl(game, 'screenshot', 'medium') || mediaUrl(game, 'boxart', 'medium');
+    markSelectedCard(game.id);
+    // Accueil et recherche : dégradé du fond à la couleur du système du jeu mis en avant.
+    if (rootScreen()) homeGradient(systemById(game.systemId)?.color || null);
+    const shot = backdropUrl(game);
     $('#backdrop').innerHTML = shot ? `<img src="${esc(shot)}" alt="">` : '';
-    const cover = mediaUrl(game, 'boxart', 'thumb');
-    const st = statusOf(game, S.games.downloaded);
-    const resume = canResume(game);
-    const statusLine = st.kind === 'downloaded' ? `<span class="good">${esc(t('hero.ready'))}</span>`
-      : st.kind === 'running' ? `<span style="color:var(--accent)">${esc(st.unpacking ? t('hero.unpacking', { p: Math.round(st.unpack * 100) }) : [t('hero.downloading', { p: Math.round(st.progress * 100) }), ...downloadExtras(st)].join(' · '))}</span>`
-      : st.kind === 'finishing' ? `<span style="color:var(--accent)">${esc(t('download.finishing'))}</span>`
-      : st.kind === 'failed' ? `<span class="bad">${esc(t('status.failed', { error: st.error }))}</span>`
-      : `<span class="muted">${esc(t('hero.toDownload'))}</span>`;
-    hero.innerHTML = `
-      <div class="cover-lg">${cover ? `<img src="${esc(cover)}" alt="">` : ''}</div>
-      <div class="text">
-        <h2>${esc(game.title)}</h2>
-        <div class="muted">${esc([year(game), mainGenre(game), game.players ? `${game.players} 👤` : null, partsSummary(game), sizeLabel(game)].filter(Boolean).join('  ·  '))}</div>
-        ${statusLine}
-        ${playtimeHtml(game)}
-        ${game.description ? `<div class="desc">${esc(game.description)}</div>` : ''}
-        <div class="actions">
-          ${isLobbyHost() ? (playKind(game) ? `<button class="btn primary" id="heroLobbySet">${icon('group', 18)} ${esc(t('lobby.setGame'))}</button>` : '') : `${resume ? `<button class="btn primary" id="heroResume">${icon('play', 18)} ${esc(t('action.resume'))}</button>` : ''}
-          <button class="btn${resume ? '' : ' primary'}" id="heroMain">${icon(resume ? 'refresh' : st.kind === 'downloaded' ? 'play' : 'cloud', 18)} ${esc(st.kind === 'downloaded' ? t('action.play') : st.kind === 'running' ? `${Math.round(st.progress * 100)} %` : st.kind === 'finishing' ? t('download.finishing') : t('action.download'))}</button>`}
-          <button class="btn" id="heroInfo">${icon('info', 18)} ${esc(t('action.info'))}</button>
-        </div>
-      </div>`;
-    $('#heroLobbySet')?.addEventListener('click', () => setLobbyGame(game));
-    $('#heroMain')?.addEventListener('click', () => onGameClick(systemById(game.systemId), game));
-    // Jeu téléchargé, émulateur externe à configurer : « Configurer » au lieu de « Jouer ».
-    if (st.kind === 'downloaded' && !resume && !isLobbyHost()) {
-      gameIssues(systemById(game.systemId), game).then((issues) => {
-        const button = $('#heroMain');
-        if (!issues.length || !button || featured(visibleGames())?.id !== game.id) return;
-        button.innerHTML = `${icon('gear', 18)} ${esc(t('action.configure'))}`;
-        button.title = issues.map(issueText).join('\n');
-      });
-    }
-    $('#heroResume')?.addEventListener('click', () => playChecked(systemById(game.systemId), game, { resume: true }));
-    $('#heroInfo').onclick = () => openGameDetail(game.systemId, game.id);
+    if ($('#backdropBg')) $('#backdropBg').innerHTML = $('#backdrop').innerHTML;
+    renderHomeHero(hero, game, statusOf(game, ctx.downloaded));
+  }
+
+  /** Libellé d'un émulateur proposé pour un système (moteur intégré, émulateur externe…). */
+  function emuOptionLabel(o) {
+    if (o.kind === 'builtin' && o.name) return t(o.installed ? 'emu.builtinApp' : 'emu.builtinAppPending', { name: o.name });
+    if (o.kind === 'builtin') return t(o.installed ? 'emu.builtin' : 'emu.builtinPending', { core: o.core });
+    if (o.kind === 'emulator') return o.installed ? o.name : t('emu.notInstalled', { name: o.name });
+    return t(`emu.${o.kind}`);
+  }
+
+  /**
+   * Bannière de l'accueil, de la recherche et d'un système, sur l'image du jeu en dégradé : système,
+   * temps de jeu et titre (le jeu se lance et sa fiche s'ouvre depuis sa carte).
+   */
+  function renderHomeHero(hero, game, st) {
+    const system = systemById(game.systemId);
+    const seconds = S.account.signedIn ? S.playtime[game.id] : 0;
+    const kicker = seconds ? t('home.playtime', { time: formatDuration(seconds) }) : st.kind === 'downloaded' ? t('home.installed') : '';
+    hero.innerHTML = `<div class="home-hero">
+      <div class="kicker">${system ? `<span class="sys">${esc(system.shortname.toUpperCase())}</span>` : ''}${kicker ? `<span>${esc(kicker)}</span>` : ''}</div>
+      <h2>${esc(game.title)}</h2>
+    </div>`;
   }
 
   // ---------------------------------------------------------------------------
@@ -1383,8 +1751,7 @@
 
   async function onGameClick(system, game) {
     if (isLobbyHost()) return openGameDetail(game.systemId, game.id);
-    const downloaded = S.route.name === 'systems' ? S.search.downloaded : S.games.downloaded;
-    const st = statusOf(game, downloaded);
+    const st = statusOf(game, shownDownloaded());
     if (st.kind === 'downloaded') {
       // Émulateur externe à configurer : la fiche du jeu explique quoi corriger.
       if ((await gameIssues(system, game)).length) return openGameDetail(system.id, game.id);
@@ -1579,7 +1946,7 @@
     const before = peersSignature();
     S.peers = peers || [];
     // Icônes et boutons mis à jour quand un appareil se libère, propose une partie ou disparaît.
-    if (S.route.name === 'systems') {
+    if (rootScreen()) {
       // Bouton « Multijoueurs » : profil connecté (relu avec les lobbies).
     } else if (before !== peersSignature()) {
       if (S.route.name === 'games') renderGamesBody();
@@ -1643,20 +2010,20 @@
       if (!S.lobbyLeaving) toast(t('lobby.dissolved'));
       S.lobbyLeaving = false;
       S.history = [];
-      S.route = { name: 'systems' };
+      S.route = { name: 'home' };
       render();
       return;
     }
     await syncLobbyStatus();
     if (S.route.name === 'lobby') renderLobby();
-    else if (S.route.name === 'systems') $('#netplayBtn')?.replaceWith(...htmlNodes(multiplayerBtn(), showMultiplayer));
+    else if (rootScreen() || S.route.name === 'games') $('#netplayBtn')?.replaceWith(...htmlNodes(multiplayerBtn(), showMultiplayer));
     if (S.multiplayerOpen) renderMultiplayer();
     // Joueurs du lobby changés : systèmes et jeux affichés (nombre de joueurs, émulateurs) à revoir.
     const size = `${lobbyPlayers()}|${S.lobby?.systems?.join(',') ?? ''}`;
     if (size !== S.lobbySize) {
       S.lobbySize = size;
       if (S.route.name === 'games') renderGamesBody();
-      if (S.route.name === 'systems' && !S.search.query) renderSystemsBody();
+      if (rootScreen() && !S.search.query) renderRootBody();
     }
   }
 
@@ -1818,7 +2185,7 @@
         <div class="cover-lg">${cover ? `<img src="${esc(cover)}" alt="">` : icon('pad', 64)}</div>
         <div class="col">
           <h2>${esc(lobbyTitle(lobby))}</h2>
-          ${system ? `<p class="muted">${esc(system.name)}${game.players ? ` · ${esc(t('detail.players', { v: game.players }))}` : ''}</p>` : ''}
+          ${system ? `<p class="muted">${starsHtml(game)}${esc(system.name)}${game.players ? ` · ${esc(t('detail.players', { v: game.players }))}` : ''}</p>` : ''}
           ${lobby.game ? mode : `<p class="muted">${esc(t(host ? 'lobby.chooseHint' : 'lobby.waitGame'))}</p>`}
           <div class="actions">
             ${self?.status === 'playing'
@@ -2067,6 +2434,7 @@
               toast(t('emulator.installed', { name: emu.name, version: done.installed || done.latest }));
               if (S.route.name === 'game') renderGame();
               else if (S.route.name === 'settings') renderSettings();
+              refreshSetup();
             } catch (err) {
               toast(err.message, { type: 'error' });
               for (const b of [...buttons, install, $('#emuInstallBrowse', root)]) b.disabled = false;
@@ -2112,6 +2480,7 @@
     toast(t('emulator.located', { name: emu.name }));
     if (S.route.name === 'game') renderGame();
     else if (S.route.name === 'settings') renderSettings();
+    refreshSetup();
     return true;
   }
 
@@ -2124,6 +2493,7 @@
     toast(t('emulator.detected', { n: list.filter((e) => e.path).length }));
     if (S.route.name === 'game') renderGame();
     else if (S.route.name === 'settings') renderSettings();
+    refreshSetup();
   }
 
   /** Capture d'écran en grand ; flèches (ou clic sur les côtés) pour passer aux autres, Échap pour fermer. */
@@ -2460,12 +2830,19 @@
     const { systemId, gameId } = S.route;
     const system = systemById(systemId);
     const game = S.detailGame?.id === gameId ? S.detailGame : findGame(gameId);
-    setTopbar({ title: game?.title || '', subtitle: system?.name || '', right: settingsBtn() });
+    setTopbar({ title: '', right: settingsBtn() });
     const main = $('#main');
+    // Bannière sur la capture du jeu, dégradé de la couleur du système (comme l'écran du système).
+    document.body.classList.add('game-screen', 'systems-screen', 'immersive');
+    homeGradient(system?.color || null);
     if (!game || !system) {
       main.innerHTML = `<div class="centered"><p>${esc(t('detail.notFound'))}</p></div>`;
       return;
     }
+    // Image du jeu affichée tout de suite, à sa place définitive : l'écran précédent (carrousel, qui
+    // a déjà perdu ses classes) ne reste pas visible, décalé, pendant la lecture des informations.
+    const bg = backdropUrl(game);
+    if (!$(`.gsheet[data-game="${game.id}"]`, main)) main.innerHTML = `<div class="detail gsheet" data-game="${game.id}"><div class="gs-bg">${bg ? `<img src="${esc(bg)}" alt="">` : ''}</div></div>`;
     const downloaded = new Set(await call(rc.library.downloaded, [system], [game]));
     const multiDisc = downloaded.size > 0 && (game.parts || []).some((p) => p.kind === 'disc');
     const [emu, localPath, missingBios, emulators, command, localResume, online, history, issues, discs] = await Promise.all([
@@ -2498,20 +2875,12 @@
     if (S.route.name !== 'game' || S.route.gameId !== gameId) return;
     const st = statusOf(game, downloaded);
     const cover = mediaUrl(game, 'boxart', 'medium');
-    const shot = mediaUrl(game, 'screenshot', 'medium');
     // Vignettes des captures ; en grand (clic) : les originaux.
     const shotThumbs = screenshotTypes(game).map((type) => mediaUrl(game, type, 'thumb'));
     const shots = screenshotTypes(game).map((type) => mediaUrl(game, type));
     const selected = emu.options.find((o) => o.id === emu.selected);
-    const optionLabel = (o) => {
-      if (o.kind === 'builtin' && o.name) return t(o.installed ? 'emu.builtinApp' : 'emu.builtinAppPending', { name: o.name });
-      if (o.kind === 'builtin') return t(o.installed ? 'emu.builtin' : 'emu.builtinPending', { core: o.core });
-      if (o.kind === 'emulator') return o.installed ? o.name : t('emu.notInstalled', { name: o.name });
-      return t(`emu.${o.kind}`);
-    };
+    const optionLabel = emuOptionLabel;
     const catalogEmu = selected.kind === 'emulator' ? emulators.find((e) => e.id === selected.emuId) : null;
-    // Moteur intégré (pas RPCS3, Cemu… : applications à part) : manettes des joueurs et touches.
-    const builtinPads = !game.folder && selected.kind === 'builtin' && !selected.name;
     // Vita3K (sans ligne de commande personnalisée) : procédure d'installation du jeu.
     const vita = catalogEmu?.id === 'vita3k' && !catalogEmu.customArgs ? await call(rc.launcher.vitaStatus, system, game).catch(() => null) : null;
     const meta = [
@@ -2528,10 +2897,16 @@
     const favorite = S.favorites.some((g) => g.id === game.id);
     // Raccourci sur le bureau : jeu sur le PC, ou raccourci à retirer.
     const shortcutLabel = t(hasShortcut ? 'detail.shortcutRemove' : 'detail.shortcutAdd');
-    const shortcutBtn = rc.shortcut && (downloaded.size || hasShortcut)
-      ? `<button class="btn${hasShortcut ? ' favorite-on' : ''}" id="shortcutBtn" title="${esc(shortcutLabel)}">${icon('open', 18)} ${esc(shortcutLabel)}</button>`
-      : '';
-    const favoriteBtn = `<button class="btn${favorite ? ' favorite-on' : ''}" id="favoriteBtn" title="${esc(t(favorite ? 'detail.favoriteRemove' : 'detail.favoriteAdd'))}">${icon(favorite ? 'favorite' : 'favoriteBorder', 18)} ${esc(t(favorite ? 'detail.favoriteRemove' : 'detail.favoriteAdd'))}</button>`;
+    const roundBtn = (id, ic, label, cls = '') => `<button class="round-btn${cls}" id="${id}" title="${esc(label)}" aria-label="${esc(label)}">${icon(ic, 22)}</button>`;
+    const onPc = st.kind === 'downloaded' && !isLobbyHost();
+    const roundBtns = [
+      !game.folder && roundBtn('setupBtnDetail', 'pad', t('setup.button')),
+      game.folder && game.extraExes?.length && roundBtn('exeBtn', 'gear', t('exe.button')),
+      roundBtn('favoriteBtn', favorite ? 'favorite' : 'favoriteBorder', t(favorite ? 'detail.favoriteRemove' : 'detail.favoriteAdd'), favorite ? ' on' : ''),
+      rc.shortcut && (downloaded.size || hasShortcut) && roundBtn('shortcutBtn', 'open', shortcutLabel, hasShortcut ? ' on' : ''),
+      onPc && roundBtn('folderBtn', 'folder', t('detail.showInFolder')),
+      onPc && roundBtn('deleteBtn', 'trash', t('detail.delete'), ' danger'),
+    ].filter(Boolean).join('');
     // Ce jeu proposé par un autre appareil : partie rejointe (jeu téléchargé d'abord s'il manque).
     const joinBtns = hostsOf(game).map((p) => `<button class="btn primary big" data-join-peer="${esc(p.id)}">${icon(p.hosting.link ? 'link' : 'group')} ${esc(t(p.hosting.link ? 'link.joinPeer' : 'netplay.joinPeer', { name: peerName(p) }))}</button>`).join('');
     if (st.kind === 'running') {
@@ -2558,64 +2933,102 @@
           // Émulateur externe à configurer : « Configurer » mène à l'encadré de l'émulateur au lieu de lancer le jeu.
           ? `<button class="btn primary big" id="configureBtn">${icon('gear')} ${esc(t('action.configure'))}</button>`
           : `<button class="btn ${resumable ? '' : 'primary '}big" id="playBtn">${icon(resumable ? 'refresh' : 'play')} ${esc(t('action.play'))}</button>`}
-        ${savedStates ? `<button class="btn big" id="statesBtn">${icon('timer')} ${esc(t('states.button', { n: savedStates }))}</button>` : ''}
         ${S.account.signedIn && !S.lobby && playKind(game) ? `<button class="btn big" id="lobbyCreateGameBtn">${icon(playKind(game) === 'link' ? 'link' : 'group')} ${esc(t('lobby.create'))}</button>` : ''}
-        ${S.account.signedIn && !S.lobby && lobbiesOf(game).length ? `<button class="btn big" id="lobbyJoinGameBtn">${icon('group')} ${esc(t('lobby.join'))}</button>` : ''}
-        <button class="btn" id="folderBtn">${icon('folder', 18)} ${esc(t('detail.showInFolder'))}</button>
-        <button class="btn danger" id="deleteBtn">${icon('trash', 18)} ${esc(t('detail.delete'))}</button>`;
+        ${S.account.signedIn && !S.lobby && lobbiesOf(game).length ? `<button class="btn big" id="lobbyJoinGameBtn">${icon('group')} ${esc(t('lobby.join'))}</button>` : ''}`;
     } else {
       actions = `${joinBtns}<button class="btn primary big" id="downloadBtn">${icon('cloud')} ${esc(st.kind === 'failed' ? t('app.retry') : t('download.withSize', { size: sizeLabel(game) }))}</button>`;
     }
 
-    main.innerHTML = `<div class="detail">
-      <div class="backdrop">${shot || cover ? `<img src="${esc(shot || cover)}" alt="">` : ''}</div>
-      <div class="detail-body">
-        <div class="cover-lg">${cover ? `<img src="${esc(cover)}" alt="">` : icon('pad', 64)}</div>
-        <div class="col">
-          <span class="system-name">${esc(system.name.toUpperCase())}</span>
-          <h2>${esc(game.title)}</h2>
-          <div class="muted">${meta.map(esc).join('  ·  ')}</div>
-          ${playtimeHtml(game)}
-          ${online ? `<div class="muted">${icon('cloud', 16)} ${esc(t('profile.onlineSave', { device: online.device || '?', date: new Date(online.savedAt).toLocaleString(window.I18N.language) }))}</div>` : ''}
-          ${st.kind === 'downloaded' ? `<div class="ok">${esc(t('detail.onPc'))}</div>` : ''}
+    const year = String(game.releaseDate || '').match(/\d{4}/)?.[0];
+    const seconds = S.account.signedIn ? S.playtime[game.id] : 0;
+    const metaLine = [
+      game.rating != null && `<span class="star">★ ${esc((Number(game.rating) || 0).toFixed(1))}</span>`,
+      year && `<span>${esc(year)}</span>`,
+      game.genre && `<span>${esc(game.genre)}</span>`,
+      game.players && `<span>${esc(t('detail.players', { v: game.players }))}</span>`,
+      `<span>${esc(sizeLabel(game))}</span>`,
+      game.version && `<span class="tag">${esc(t('detail.version', { v: game.version }))}</span>`,
+    ].filter(Boolean).join('');
+    const subLine = [
+      online && `${icon('cloud', 16)} ${esc(t('profile.onlineSave', { device: online.device || '?', date: new Date(online.savedAt).toLocaleString(window.I18N.language) }))}`,
+      st.kind === 'downloaded' && `<span class="ok">${esc(t('detail.onPc'))}</span>`,
+    ].filter(Boolean).join(' · ');
+    const field = (label, value) => (value ? `<div class="gs-field"><span>${esc(label)}</span><span>${esc(value)}</span></div>` : '');
+    // Encadré de ce qui bloque ou reste à faire avec l'émulateur (problèmes, Vita3K) ; jeu PC : exécutables.
+    // (jeu PC : l'exécutable manquant ; les autres exécutables sont dans la popup « Exécutables »).
+    const panel = game.folder
+      ? (game.exe ? '' : `<label class="muted">${esc(t('detail.exe'))}</label><div class="mono">${esc(t('detail.noExe'))}</div>`)
+      : `${issuesHtml(issues)}${vita ? vitaProcedureHtml(vita) : ''}`;
+    const states = (history?.states || []).slice(0, 8);
+    const dateText = (ms) => new Date(ms).toLocaleString(window.I18N.language, { dateStyle: 'medium', timeStyle: 'short' });
+    const facts = gameFacts(game);
+
+    main.innerHTML = `<div class="detail gsheet" data-game="${game.id}">
+      <div class="gs-bg">${backdropUrl(game) ? `<img src="${esc(backdropUrl(game))}" alt="">` : ''}</div>
+      <div class="gs-top">
+        <section class="gs-left">
+          <div class="kicker"><span class="sys">${esc(system.shortname.toUpperCase())}</span>${seconds ? `<span>${esc(t('home.playtime', { time: formatDuration(seconds) }))}</span>` : ''}</div>
+          <h1>${esc(game.title)}</h1>
           ${st.kind === 'downloaded' && folderStatus?.updateAvailable
             ? `<div class="line"><span class="warn">${esc(
                 game.version && folderStatus.localVersion && folderStatus.localVersion !== game.version
                   ? t('detail.updateFrom', { v: game.version, local: folderStatus.localVersion })
                   : game.version ? t('detail.update', { v: game.version }) : t('detail.updateUnknown'),
-              )}</span> <button class="btn primary small" id="updateBtn">${icon('cloud', 18)} ${esc(t('detail.updateBtn'))}</button></div>`
+              )}</span> <button class="btn small" id="updateBtn">${icon('cloud', 18)} ${esc(t('detail.updateBtn'))}</button></div>`
             : ''}
           ${st.kind === 'failed' ? `<div class="error">${esc(t('status.failed', { error: st.error }))}</div>` : ''}
           ${st.kind === 'remote' ? `<div class="muted">${esc(t('detail.mustDownload'))}</div>` : ''}
           ${discs && st.kind === 'downloaded' && !isLobbyHost() ? `<div class="line disc-choice">${Array.from({ length: discs.count }, (_, d) => `<button class="chip${d === disc ? ' selected' : ''}${discs.resume[d] ? ' has-resume' : ''}" data-disc="${d}"${discs.resume[d] ? ` title="${esc(t('parts.discResume'))}"` : ''}>${esc(t('parts.disc', { n: d + 1 }))}</button>`).join('')}</div>` : ''}
-          <div class="actions">${actions}${favoriteBtn}${shortcutBtn}</div>
+          <div class="actions">${actions}</div>
+          <div class="round-btns">${roundBtns}</div>
           ${system.biosCount && st.kind !== 'running' ? (missingBios.length
-            ? `<div class="line"><span class="muted">${esc(t('bios.missing', { n: missingBios.length, size: biosSize(missingBios) }))}</span>${st.kind === 'downloaded' ? `<button class="btn ghost" id="biosBtn">${icon('cloud', 18)} ${esc(t('bios.download'))}</button>` : ''}</div>`
+            ? `<div class="line"><span class="muted">${esc(t('bios.missing', { n: missingBios.length, size: biosSize(missingBios) }))}</span>${st.kind === 'downloaded' ? `<button class="btn small" id="biosBtn">${icon('cloud', 18)} ${esc(t('bios.download'))}</button>` : ''}</div>`
             : `<div class="ok">${esc(t('bios.present', { n: system.biosCount }))}</div>`) : ''}
-          ${game.folder ? `<div class="emu" id="emuBox">
-            <label class="muted">${esc(t('detail.exe'))}</label>
-            <div class="mono">${esc(game.exe || t('detail.noExe'))}</div>
-            ${game.extraExes?.length ? `<label class="muted">${esc(t('detail.extraExes'))}</label>
-              <div class="line">${game.extraExes.map((p) => `<button class="btn ghost" data-extra-exe="${esc(p)}" title="${esc(p)}"${st.kind === 'downloaded' ? '' : ' disabled'}>${icon('play', 18)} ${esc(extraExeLabel(p))}</button>`).join('')}</div>` : ''}
-          </div>` : `<div class="emu${issues.length ? ' blocked' : ''}" id="emuBox">
-            ${issuesHtml(issues)}
-            <label class="muted">${esc(t('detail.emulator'))}</label>
-            <select id="emuSelect">${emu.options.map((o) => `<option value="${esc(o.id)}"${o.id === emu.selected ? ' selected' : ''}>${esc(optionLabel(o))}</option>`).join('')}</select>
-            ${selected.kind === 'custom' ? `<label class="muted">${esc(t('detail.command'))}</label>
-              <input type="text" id="emuCommand" value="${esc(emu.command)}" placeholder="${esc(t('detail.commandHint'))}">` : ''}
-            ${selected.kind === 'builtin' && selected.installed ? `<div><button class="btn ghost" id="resetCoreBtn">${icon('refresh', 18)} ${esc(t('crash.reset'))}</button></div>` : ''}
-            ${catalogEmu ? emulatorBlock(catalogEmu) : ''}
-            ${vita ? vitaProcedureHtml(vita) : ''}
-            ${command ? `<div class="muted small">${esc(t('emulator.command'))}</div><div class="mono">${esc(command)}</div>` : ''}
-          </div>`}
-          ${builtinPads ? '<section class="pads" id="padsBox"></section>' : ''}
-          ${game.description ? `<div class="desc">${esc(game.description)}</div>` : ''}
-          ${gameInfoHtml(game)}
-          ${shots.length ? `<div class="shots">${shotThumbs.map((url, i) => `<button class="shot" data-shot="${i}" title="${esc(t('detail.screenshot', { n: i + 1, total: shots.length }))}"><img src="${esc(url)}" alt=""></button>`).join('')}</div>` : ''}
-          <div class="mono muted">${esc(localPath)}</div>
-        </div>
+        </section>
+        <section class="gs-right">
+          <div class="gs-meta">${metaLine}</div>
+          ${subLine ? `<div class="gs-sub">${subLine}</div>` : ''}
+          ${game.description ? `<p class="gs-desc" tabindex="0" title="${esc(game.description)}">${esc(game.description)}</p>` : ''}
+          <div class="gs-grid">
+            ${field(t('info.developer'), game.developer)}
+            ${field(t('info.publisher'), game.publisher)}
+            ${field(t('info.release'), game.releaseDate)}
+            ${game.folder ? '' : field(t('detail.emulator'), optionLabel(selected))}
+          </div>
+        </section>
       </div>
+      ${panel.trim() ? `<div class="gs-panel${issues.length ? ' blocked' : ''}" id="emuBox">${panel}</div>` : ''}
+      ${states.length ? `<section class="gs-row">
+        <h2>${esc(t('states.title'))} <span>· ${savedStates}</span><button class="btn small" id="statesBtn">${esc(t('detail.seeAll'))}</button></h2>
+        <div class="gs-track">${states.map((x) => `<button class="gs-state" data-state="${esc(x.id)}">
+          <div class="thumb">${icon('pad', 32)}<span class="badge">${esc(x.local ? t('states.thisPc') : x.device || t('states.otherDevice'))}</span></div>
+          <div class="text"><strong>${esc(dateText(x.createdAt))}</strong><span>${[x.online && t('states.online'), x.pinned && t('states.pinned'), x.disk != null && t('states.disc', { n: x.disk + 1 })].filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</span></div>
+        </button>`).join('')}</div>
+      </section>` : ''}
+      ${shots.length ? `<section class="gs-row">
+        <h2>${esc(t('detail.screenshots'))} <span>· ${shots.length}</span></h2>
+        <div class="gs-track">${shotThumbs.map((url, i) => `<button class="gs-shot" data-shot="${i}" title="${esc(t('detail.screenshot', { n: i + 1, total: shots.length }))}"><img src="${esc(url)}" alt=""></button>`).join('')}</div>
+      </section>` : ''}
+      <section class="gs-details">
+        <h2>${esc(t('info.title'))}</h2>
+        <div class="gs-grid wide">
+          ${facts.map(([label, value, url]) => `<div class="gs-field"><span>${esc(label)}</span><span>${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(value)}</a>` : esc(value)}</span></div>`).join('')}
+          ${command ? `<div class="gs-field full"><span>${esc(t('emulator.command'))}</span><span class="mono">${esc(command)}</span></div>` : ''}
+          <div class="gs-field full"><span>${esc(t('detail.location'))}</span><span class="mono">${esc(localPath)}</span></div>
+        </div>
+      </section>
     </div>`;
+
+    // États de sauvegarde : vignette, puis reprise de l'état (celui d'un autre appareil : liste complète).
+    for (const card of $$('[data-state]', main)) {
+      const x = states.find((v) => v.id === card.dataset.state);
+      call(rc.states.action, system, game, 'thumbnail', x).then((url) => {
+        if (url) $('.thumb', card).insertAdjacentHTML('afterbegin', `<img src="${esc(url)}" alt="">`);
+      }).catch(() => {});
+      card.addEventListener('click', () => (x.local ? playChecked(system, game, { state: x.id, stateCore: x.core }) : showStates(system, game)));
+    }
+    $('.gs-desc', main)?.addEventListener('click', (e) => e.currentTarget.classList.toggle('open'));
+    $('.topbar').classList.toggle('scrolled', main.scrollTop > 8);
 
     // Partie en ligne d'un autre cœur intégré : reprise avec lui.
     const discOption = () => (discs ? { disk: disc } : {});
@@ -2637,7 +3050,9 @@
         }
       });
     }
-    $('#configureBtn')?.addEventListener('click', () => $('#emuBox').scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    // Émulateur à configurer : la popup « Émulateur et manettes » du système.
+    $('#configureBtn')?.addEventListener('click', () => openSystemSetup(system.id));
+    $('#setupBtnDetail')?.addEventListener('click', () => openSystemSetup(system.id));
     $('#statesBtn')?.addEventListener('click', () => showStates(system, game));
     for (const btn of $$('[data-shot]')) btn.addEventListener('click', () => showScreenshot(shots, Number(btn.dataset.shot)));
     $('#lobbyCreateGameBtn')?.addEventListener('click', () => createLobby(game));
@@ -2667,11 +3082,8 @@
     $('#resumeDownloadBtn')?.addEventListener('click', () => rc.downloads.resume(game.id));
     $('#abandonDownloadBtn')?.addEventListener('click', () => { S.autoLaunch.delete(game.id); rc.downloads.abandon(game.id); });
     $('#folderBtn')?.addEventListener('click', () => rc.shell.showItem(localPath));
-    for (const btn of $$('[data-extra-exe]', main)) btn.addEventListener('click', () => call(rc.library.runExtra, system, game, btn.dataset.extraExe));
-    $('#resetCoreBtn')?.addEventListener('click', () => confirmResetCore(system.id, selected.core));
-    if (builtinPads) startPads(system, selected.core);
-    else stopPads();
-    if (catalogEmu) bindEmulatorBlock($('#main'), catalogEmu, () => renderGame());
+    $('#exeBtn')?.addEventListener('click', () => openExePopup(system, game, st.kind === 'downloaded'));
+    if (!setup) stopPads();
     $('#vitaLicenseSave')?.addEventListener('click', async () => {
       await call(rc.launcher.setVitaLicense, game.id, $('#vitaLicense').value);
       toast(t('vita.licenseSaved'));
@@ -2696,15 +3108,10 @@
         },
       ],
     }));
-    if ($('#emuSelect')) $('#emuSelect').onchange = async (e) => {
-      await call(rc.launcher.choose, system.id, e.target.value);
-      renderGame();
-    };
-    $('#emuCommand')?.addEventListener('change', (e) => call(rc.launcher.choose, system.id, 'custom', e.target.value));
   }
 
   /** Bloc d'un émulateur du catalogue : emplacement, téléchargement, ligne de commande. */
-  function emulatorBlock(emu, { compact = false } = {}) {
+  function emulatorBlock(emu, { compact = false, config = true } = {}) {
     const status = emu.path
       ? `<div class="good">${esc(t('emulator.found', { path: emu.path }))}</div>`
       : `<div class="bad">${esc(t('emulator.notFound'))}</div><div class="muted">${esc(t('emulator.defaultLocation', { path: emu.defaultLocation }))}</div>`;
@@ -2717,13 +3124,311 @@
         ${emu.path ? `<button class="btn" data-emu-launch>${icon('open', 18)} ${esc(t('emulator.launch', { name: emu.name }))}</button>` : `<button class="btn primary" data-emu-download>${icon('cloud', 18)} ${esc(t('emulator.download', { name: emu.name }))}</button>`}
         <button class="btn" data-emu-browse>${icon('folder', 18)} ${esc(t(emu.folder ? 'emulator.browseFolder' : 'emulator.browse'))}</button>
         ${emu.path ? `<button class="btn ghost" data-emu-download>${esc(t('emulator.website'))}</button>` : `<button class="btn ghost" data-emu-detect>${icon('search', 18)} ${esc(t('emulator.detect'))}</button>`}
-        ${emu.path && emu.configurable ? `<button class="btn" data-emu-config>${icon('gear', 18)} ${esc(t('emulator.configure', { name: emu.name }))}</button>` : ''}
+        ${config && emu.path && emu.configurable ? `<button class="btn" data-emu-config>${icon('gear', 18)} ${esc(t('emulator.configure', { name: emu.name }))}</button>` : ''}
         ${emu.updatable ? `<button class="btn ghost" data-emu-check>${icon('refresh', 18)} ${esc(t('emulator.checkUpdate'))}</button>` : ''}
       </div>
       ${emu.updatable ? '<div class="emu-update" data-emu-update></div>' : ''}
       ${setupHelp(emu.id) ? `<div class="muted small">${esc(setupHelp(emu.id))}</div>` : ''}
       ${args}
     </div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Exécutables d'un jeu PC : le jeu (lancé par « Jouer ») et les installations fournies avec lui
+  // (DirectX, Visual C++…), dans une popup comme celle de l'émulateur
+  // ---------------------------------------------------------------------------
+
+  let exePopup = null; // { system, game, onPc, pick, ran: Set }
+
+  function openExePopup(system, game, onPc) {
+    exePopup = { system, game, onPc, pick: game.extraExes[0], ran: new Set() };
+    paintExePopup();
+    $('[data-exe-pick].on', $('#setupRoot'))?.focus();
+  }
+
+  function paintExePopup() {
+    if (!exePopup) return;
+    const { game, onPc, ran } = exePopup;
+    const MAIN = '';
+    const kindOf = (path) => EXTRA_EXE_KINDS.find(([re]) => re.test(path))?.[1];
+    const nameOf = (path) => (path === MAIN ? game.exe.split('/').pop() : extraExeLabel(path));
+    const subOf = (path) => {
+      if (path === MAIN) return [t('exe.mainSub'), 'good'];
+      const kind = kindOf(path);
+      return [kind ? t('exe.installSub', { kind }) : t('exe.toolSub'), 'muted'];
+    };
+    const radio = (path) => {
+      const on = path === exePopup.pick;
+      const [sub, tone] = subOf(path);
+      return `<button class="setup-radio${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-exe-pick="${esc(path)}">
+        <span class="ring"></span>
+        <span class="grow"><span class="name">${esc(nameOf(path))}</span><span class="sub ${tone}">${esc(sub)}</span></span>
+        ${ran.has(path) ? `<span class="tag">${esc(t('exe.ran'))}</span>` : ''}
+      </button>`;
+    };
+    const pick = exePopup.pick;
+    const main = pick === MAIN;
+    const kind = !main && kindOf(pick);
+    const hint = main ? t('exe.mainHint') : kind ? t('exe.installHint', { kind }) : t('exe.toolHint');
+    const run = main ? `${icon('play', 18)} ${esc(t('action.play'))}` : `${icon('open', 18)} ${esc(t('exe.run'))}`;
+
+    $('#setupRoot').innerHTML = `<div class="setup-backdrop"><div class="setup exe-setup" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+      <div class="setup-head">
+        <div class="grow">
+          <h2 id="setupTitle">${esc(t('exe.title'))}</h2>
+          <span class="muted"><span class="setup-sys">PC</span>${esc(game.title)}</span>
+        </div>
+        <button class="setup-close" data-exe-close aria-label="${esc(t('app.close'))}" title="${esc(t('app.close'))}">${icon('close', 20)}</button>
+      </div>
+      <div class="setup-main">
+        <div class="setup-list" role="radiogroup" aria-label="${esc(t('exe.title'))}">
+          ${game.exe ? `<span class="setup-label">${esc(t('exe.game'))}</span>${radio(MAIN)}` : ''}
+          <span class="setup-label">${esc(t('exe.extras'))}</span>${game.extraExes.map(radio).join('')}
+        </div>
+        <div class="setup-options">
+          <div class="setup-options-head">
+            <div class="grow"><h3>${esc(nameOf(pick))}</h3><span class="muted small mono">${esc(main ? game.exe : pick)}</span></div>
+          </div>
+          <div class="setup-body"><div class="setup-pane">
+            <p>${esc(hint)}</p>
+            ${onPc ? '' : `<p class="accent">${esc(t('exe.notOnPc'))}</p>`}
+          </div></div>
+          <div class="setup-foot">
+            <span class="setup-note">${main ? '' : `${icon('info', 16)} ${esc(t('exe.note'))}`}</span>
+            <button class="btn" data-exe-close>${esc(t('app.close'))}</button>
+            <button class="btn primary" data-exe-run${onPc ? '' : ' disabled'}>${run}</button>
+          </div>
+        </div>
+      </div>
+    </div></div>`;
+    const root = $('#setupRoot');
+    $('.setup-backdrop', root).onclick = (e) => { if (e.target.classList.contains('setup-backdrop')) closeSetup(); };
+    for (const el of $$('[data-exe-close]', root)) el.onclick = closeSetup;
+    for (const el of $$('[data-exe-pick]', root)) {
+      el.onclick = () => {
+        if (exePopup.pick === el.dataset.exePick) return;
+        exePopup.pick = el.dataset.exePick;
+        paintExePopup();
+        $(`[data-exe-pick="${CSS.escape(exePopup.pick)}"]`, root)?.focus();
+      };
+    }
+    $('[data-exe-run]', root).onclick = async () => {
+      const { system } = exePopup;
+      if (main) {
+        closeSetup();
+        return playChecked(system, game);
+      }
+      try {
+        await call(rc.library.runExtra, system, game, pick);
+        toast(t('exe.started', { name: nameOf(pick) }));
+        if (!exePopup) return;
+        exePopup.ran.add(pick);
+        paintExePopup();
+        $('[data-exe-run]', root)?.focus();
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Popup « Émulateur et manettes » d'un système : choix de l'émulateur (pour tous ses jeux) à gauche,
+  // ses options à droite (installation, réglages par onglet, manettes du moteur intégré)
+  // ---------------------------------------------------------------------------
+
+  let setup = null; // { system, emu, emulators, pick, tab, command, models, values }
+
+  async function openSystemSetup(systemId) {
+    const system = systemById(systemId);
+    if (!system) return;
+    try {
+      const [emu, emulators] = await Promise.all([call(rc.launcher.options, system), call(rc.emulators.list)]);
+      setup = { system, emu, emulators, pick: emu.selected, tab: null, command: emu.command || '', models: {}, values: {} };
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+      return;
+    }
+    paintSetup();
+  }
+
+  function closeSetup() {
+    // Popup des exécutables d'un jeu PC (même emplacement que celle de l'émulateur).
+    if (exePopup) {
+      exePopup = null;
+      $('#setupRoot').innerHTML = '';
+    }
+    if (!setup) return;
+    setup = null;
+    $('#setupRoot').innerHTML = '';
+    stopPads();
+  }
+
+  /** Émulateur installé, retiré ou mis à jour pendant que la popup est ouverte : relue. */
+  async function refreshSetup() {
+    if (!setup) return;
+    const [emu, emulators] = await Promise.all([call(rc.launcher.options, setup.system), call(rc.emulators.list)]).catch(() => []);
+    if (!setup || !emu) return;
+    Object.assign(setup, { emu: { ...emu, selected: setup.emu.selected }, emulators, models: {} });
+    paintSetup();
+  }
+
+  /** Nom d'un choix d'émulateur, dans la liste et en titre de ses options. */
+  function setupOptionName(o) {
+    if (o.kind === 'builtin') return o.name || t('setup.core', { core: o.core });
+    if (o.kind === 'emulator') return o.name;
+    return t(o.kind === 'custom' ? 'emu.custom' : 'emu.default');
+  }
+
+  /** Ligne d'état d'un choix : prêt, à installer… (et sa couleur). */
+  function setupOptionStatus(o) {
+    if (o.kind === 'builtin') return o.installed ? [t('setup.ready'), 'good'] : [t('setup.firstLaunch'), 'accent'];
+    if (o.kind === 'emulator') return o.installed ? [t('setup.installed'), 'good'] : [t('setup.notInstalled'), 'accent'];
+    return [o.kind === 'custom' ? t('setup.customSub') : t('setup.defaultSub'), 'muted'];
+  }
+
+  function setupRadio(o) {
+    const on = o.id === setup.pick;
+    const [status, tone] = setupOptionStatus(o);
+    return `<button class="setup-radio${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-setup-pick="${esc(o.id)}">
+      <span class="ring"></span>
+      <span class="grow"><span class="name">${esc(setupOptionName(o))}</span><span class="sub ${tone}">${esc(status)}</span></span>
+      ${o.id === setup.emu.selected ? `<span class="tag">${esc(t('setup.current'))}</span>` : ''}
+    </button>`;
+  }
+
+  async function paintSetup() {
+    if (!setup) return;
+    const { system, emu, emulators } = setup;
+    const opt = emu.options.find((o) => o.id === setup.pick) || emu.options[0];
+    const catalog = opt.kind === 'emulator' ? emulators.find((e) => e.id === opt.emuId) : null;
+    // Réglages de l'émulateur du catalogue (lus une fois par ouverture).
+    let model = null;
+    if (catalog?.path && catalog.configurable) {
+      if (!(catalog.id in setup.models)) setup.models[catalog.id] = await emulatorConfigModel(catalog).catch(() => null);
+      if (!setup) return;
+      model = setup.models[catalog.id];
+    }
+    const builtinPads = opt.kind === 'builtin' && !opt.name;
+    // Onglets selon le choix : manettes (moteur intégré), installation puis réglages (émulateur du catalogue).
+    const tabs = builtinPads ? [['pads', t('setup.pads')]]
+      : catalog ? [['install', t('setup.install')], ...(model?.schema.groups.map((g, i) => [`g${i}`, cfgText(g.title)]) || [])]
+      : [];
+    if (!tabs.some(([id]) => id === setup.tab)) setup.tab = tabs[0]?.[0] || null;
+    const name = setupOptionName(opt);
+    const group = (title, list) => (list.length ? `<span class="setup-label">${esc(title)}</span>${list.map(setupRadio).join('')}` : '');
+    const builtins = emu.options.filter((o) => o.kind === 'builtin');
+    const externals = emu.options.filter((o) => o.kind === 'emulator');
+    const others = emu.options.filter((o) => o.kind === 'custom' || o.kind === 'default');
+
+    // Options du choix : en-tête (état, actions) et contenu de l'onglet.
+    let headSub = '';
+    let headActions = '';
+    if (catalog) {
+      headSub = catalog.path ? t('emulator.found', { path: catalog.path }) : t('emulator.notFound');
+      headActions = catalog.path
+        ? `<button class="btn" data-setup-launch>${icon('open', 18)} ${esc(t('emulator.launch', { name: catalog.name }))}</button>`
+        : `<button class="btn primary" data-setup-download>${icon('cloud', 18)} ${esc(t('emulator.download', { name: catalog.name }))}</button>`;
+    } else if (opt.kind === 'builtin') {
+      headSub = t(opt.installed ? 'setup.builtinReady' : 'setup.builtinPending', { core: opt.core });
+      if (opt.installed && !opt.name) headActions = `<button class="btn" data-setup-reset>${icon('refresh', 18)} ${esc(t('crash.reset'))}</button>`;
+    }
+    const values = (setup.values[catalog?.id] ||= {});
+    const panels = [];
+    if (builtinPads) panels.push(['pads', '<section class="pads" id="padsBox"></section>']);
+    if (catalog) {
+      panels.push(['install', `<div class="setup-pane">${emulatorBlock(catalog, { compact: true, config: false })}</div>`]);
+      model?.schema.groups.forEach((g, gi) => {
+        let index = model.schema.groups.slice(0, gi).reduce((n, x) => n + x.fields.length, 0);
+        panels.push([`g${gi}`, `<div class="setup-fields">${g.fields.map((f) => {
+          const i = index++;
+          const v = values[i] ?? model.initial[i];
+          return `<div class="setup-field"><span class="grow">${esc(cfgText(f.label))}${f.type === 'number' && f.unit ? ` (${esc(f.unit)})` : ''}
+            ${f.hint ? `<span class="muted small">${esc(cfgText(f.hint))}</span>` : ''}</span>${emulatorConfigControl(f, `setupCfg${i}`, v)}</div>`;
+        }).join('')}</div>`]);
+      });
+    }
+    let body = '';
+    if (opt.kind === 'builtin' && opt.name) body = `<p class="muted">${esc(t('setup.appPads', { name }))}</p>`;
+    else if (opt.kind === 'custom') {
+      body = `<div class="setup-pane"><label class="muted">${esc(t('detail.command'))}
+        <input type="text" id="setupCommand" value="${esc(setup.command)}" placeholder="${esc(t('detail.commandHint'))}"></label></div>`;
+    } else if (opt.kind === 'default') body = `<p class="muted">${esc(t('setup.defaultHint'))}</p>`;
+    const note = model && setup.tab?.startsWith('g') ? cfgText(model.schema.note).replaceAll('{name}', name) : '';
+    const confirm = opt.id !== emu.selected ? t('setup.use', { name }) : t('app.save');
+
+    $('#setupRoot').innerHTML = `<div class="setup-backdrop"><div class="setup" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+      <div class="setup-head">
+        <div class="grow">
+          <h2 id="setupTitle">${esc(t('setup.title'))}</h2>
+          <span class="muted"><span class="setup-sys">${esc(system.shortname.toUpperCase())}</span>${esc(t('setup.scope', { system: system.name }))}</span>
+        </div>
+        <button class="setup-close" data-setup-close aria-label="${esc(t('app.close'))}" title="${esc(t('app.close'))}">${icon('close', 20)}</button>
+      </div>
+      <div class="setup-main">
+        <div class="setup-list" role="radiogroup" aria-label="${esc(t('setup.title'))}">
+          ${group(t('setup.builtin'), builtins)}${group(t('setup.external'), externals)}${group(t('setup.other'), others)}
+        </div>
+        <div class="setup-options">
+          <div class="setup-options-head">
+            <div class="grow"><h3>${esc(t('setup.optionsOf', { name }))}</h3>${headSub ? `<span class="muted small">${esc(headSub)}</span>` : ''}</div>
+            ${headActions}
+          </div>
+          ${tabs.length > 1 ? `<div class="setup-tabs" role="tablist">${tabs.map(([id, label]) => `<button class="setup-tab${id === setup.tab ? ' on' : ''}" role="tab" aria-selected="${id === setup.tab}" data-setup-tab="${id}">${esc(label)}</button>`).join('')}</div>` : ''}
+          <div class="setup-body">${panels.map(([id, html]) => `<div class="setup-panel" data-setup-panel="${id}"${id === setup.tab ? '' : ' hidden'}>${html}</div>`).join('')}${body}</div>
+          <div class="setup-foot">
+            <span class="setup-note">${note ? `${icon('info', 16)} ${esc(note)}` : ''}</span>
+            <button class="btn" data-setup-close>${esc(t('app.cancel'))}</button>
+            <button class="btn primary" data-setup-confirm>${esc(confirm)}</button>
+          </div>
+        </div>
+      </div>
+    </div></div>`;
+    const root = $('#setupRoot');
+    $('.setup-backdrop', root).onclick = (e) => { if (e.target.classList.contains('setup-backdrop')) closeSetup(); };
+    for (const el of $$('[data-setup-close]', root)) el.onclick = closeSetup;
+    for (const el of $$('[data-setup-pick]', root)) {
+      el.onclick = () => {
+        if (setup.pick === el.dataset.setupPick) return;
+        setup.pick = el.dataset.setupPick;
+        paintSetup().then(() => $(`[data-setup-pick="${CSS.escape(setup?.pick || '')}"]`, root)?.focus());
+      };
+    }
+    for (const el of $$('[data-setup-tab]', root)) {
+      el.onclick = () => {
+        setup.tab = el.dataset.setupTab;
+        for (const tab of $$('[data-setup-tab]', root)) tab.classList.toggle('on', tab === el);
+        for (const panel of $$('[data-setup-panel]', root)) panel.hidden = panel.dataset.setupPanel !== setup.tab;
+        const noteEl = $('.setup-note', root);
+        const text = model && setup.tab.startsWith('g') ? cfgText(model.schema.note).replaceAll('{name}', name) : '';
+        noteEl.innerHTML = text ? `${icon('info', 16)} ${esc(text)}` : '';
+      };
+    }
+    // Réglages : valeurs gardées en changeant d'onglet ou d'émulateur, écrites à l'enregistrement.
+    for (const el of $$('[id^="setupCfg"]', root)) el.onchange = () => (values[Number(el.id.slice(8))] = el.value);
+    $('#setupCommand', root)?.addEventListener('input', (e) => (setup.command = e.target.value));
+    $('[data-setup-launch]', root)?.addEventListener('click', () => call(rc.emulators.launch, catalog.id).catch((err) => toast(err.message, { type: 'error' })));
+    $('[data-setup-download]', root)?.addEventListener('click', (e) => downloadEmulator(catalog, e.currentTarget));
+    $('[data-setup-reset]', root)?.addEventListener('click', () => confirmResetCore(system.id, opt.core));
+    if (catalog) bindEmulatorBlock(root, catalog, refreshSetup);
+    if (builtinPads) startPads(system, opt.core);
+    else stopPads();
+    $('[data-setup-confirm]', root).onclick = async () => {
+      try {
+        if (opt.kind === 'custom') await call(rc.launcher.choose, system.id, 'custom', setup.command);
+        else if (opt.id !== emu.selected) await call(rc.launcher.choose, system.id, opt.id);
+        const changes = model ? emulatorConfigChanges(model, (i) => values[i]) : [];
+        if (changes.length) await call(rc.emulators.saveConfig, catalog.id, changes);
+        if (opt.id !== emu.selected) toast(t('setup.chosen', { name, system: system.name }));
+        else if (changes.length) toast(t('emulator.configSaved', { name }));
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+        return;
+      }
+      closeSetup();
+      if (S.route.name === 'game') renderGame();
+      else if (S.route.name === 'games') loadGames();
+    };
+    if (!root.contains(document.activeElement)) $('.setup-radio.on', root)?.focus();
   }
 
   /**
@@ -2779,24 +3484,22 @@
    * l'émulateur tant qu'il n'est pas choisi.
    */
   let emulatorConfigs = null;
-  async function showEmulatorConfig(emu) {
-    let current;
-    try {
-      emulatorConfigs ??= await fetch('emulator-config/emulator-config.json').then((r) => r.json());
-      current = await call(rc.emulators.config, emu.id);
-    } catch (err) {
-      toast(err.message, { type: 'error' });
-      return;
-    }
+
+  /**
+   * Réglages de l'émulateur lus dans ses fichiers : groupes de Windows, réglages à plat, valeur actuelle
+   * de chacun (vide : absent du fichier) ; null si l'émulateur n'en a pas.
+   */
+  async function emulatorConfigModel(emu) {
+    emulatorConfigs ??= await fetch('emulator-config/emulator-config.json').then((r) => r.json());
+    const current = await call(rc.emulators.config, emu.id);
     const all = emulatorConfigs.schemas[emulatorConfigs.windows[emu.id]];
-    if (!all) return;
+    if (!all) return null;
     // Réglages et valeurs de Windows seulement (« platforms » absent : toutes les plateformes).
     const here = (x) => !x.platforms || x.platforms.includes('windows');
     const schema = {
       note: all.notes.windows,
       groups: all.groups.map((g) => ({ ...g, fields: g.fields.filter(here).map((f) => (f.options ? { ...f, options: f.options.filter(here) } : f)) })),
     };
-    const tr = (l) => (l == null || typeof l === 'string' ? l || '' : l[window.I18N.language] || l.en);
     const fields = schema.groups.flatMap((g) => g.fields);
     const raw = (f) => current.files?.[f.file]?.values?.[`${f.section}/${f.key}`];
     // Valeur du fichier ramenée à celle d'une option (Dolphin écrit « 0x00000004 » pour 4).
@@ -2810,26 +3513,58 @@
       }
       return Number.isNaN(Number(v)) ? v : String(Number(v));
     };
-    const initial = fields.map(valueOf);
+    return { current, schema, fields, initial: fields.map(valueOf), missing: Object.values(current.files || {}).some((f) => !f.exists) };
+  }
+
+  /** Texte d'un réglage, traduit (chaîne, ou { fr, en… }). */
+  const cfgText = (l) => (l == null || typeof l === 'string' ? l || '' : l[window.I18N.language] || l.en);
+
+  /** Champ d'un réglage de l'émulateur (valeur [v], vide : celle de l'émulateur par défaut). */
+  function emulatorConfigControl(f, id, v) {
     const unset = t('emulator.configDefault');
-    const control = (f, i) => {
-      const v = initial[i];
-      const id = `emuCfg${i}`;
-      const hint = f.hint ? `<span class="muted small">${esc(tr(f.hint))}</span>` : '';
-      if (f.type === 'bool') {
-        const options = [['', unset], [f.on, t('emulator.configOn')], [f.off, t('emulator.configOff')]];
-        return `<label>${esc(tr(f.label))}<select id="${id}">${options.map(([value, label]) => `<option value="${esc(value)}"${v === value ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>${hint}</label>`;
-      }
+    if (f.type === 'bool') {
+      const options = [['', unset], [f.on, t('emulator.configOn')], [f.off, t('emulator.configOff')]];
+      return `<select id="${id}">${options.map(([value, label]) => `<option value="${esc(value)}"${v === value ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+    }
+    if (f.type === 'number') return `<input type="number" id="${id}" min="${f.min}" max="${f.max}" value="${esc(v)}" placeholder="${esc(unset)}">`;
+    const known = v === '' || f.options.some((o) => o.value === v);
+    const options = [{ value: '', label: unset }, ...f.options, ...(known ? [] : [{ value: v, label: t('emulator.configOther', { value: v }) }])];
+    return `<select id="${id}">${options.map((o) => `<option value="${esc(o.value)}"${v === o.value ? ' selected' : ''}>${esc(cfgText(o.label))}</option>`).join('')}</select>`;
+  }
+
+  /** Réglages changés ([value(i)] : valeur choisie du réglage i), prêts pour rc.emulators.saveConfig. */
+  function emulatorConfigChanges(model, value) {
+    const changes = [];
+    model.fields.forEach((f, i) => {
+      let v = String(value(i) ?? '').trim();
+      if (v === '' || v === model.initial[i]) return;
       if (f.type === 'number') {
-        return `<label>${esc(tr(f.label))}${f.unit ? ` (${esc(f.unit)})` : ''}<input type="number" id="${id}" min="${f.min}" max="${f.max}" value="${esc(v)}" placeholder="${esc(unset)}">${hint}</label>`;
+        const n = Math.round(Number(v));
+        if (Number.isNaN(n)) return;
+        v = String(Math.min(f.max, Math.max(f.min, n)));
       }
-      const known = v === '' || f.options.some((o) => o.value === v);
-      const options = [{ value: '', label: unset }, ...f.options, ...(known ? [] : [{ value: v, label: t('emulator.configOther', { value: v }) }])];
-      return `<label>${esc(tr(f.label))}<select id="${id}">${options.map((o) => `<option value="${esc(o.value)}"${v === o.value ? ' selected' : ''}>${esc(tr(o.label))}</option>`).join('')}</select>${hint}</label>`;
+      changes.push({ file: f.file, section: f.section, key: f.key, value: v });
+    });
+    return changes;
+  }
+
+  async function showEmulatorConfig(emu) {
+    let model;
+    try {
+      model = await emulatorConfigModel(emu);
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+      return;
+    }
+    if (!model) return;
+    const { schema, current, missing } = model;
+    const tr = cfgText;
+    const control = (f, i) => {
+      const hint = f.hint ? `<span class="muted small">${esc(tr(f.hint))}</span>` : '';
+      return `<label>${esc(tr(f.label))}${f.type === 'number' && f.unit ? ` (${esc(f.unit)})` : ''}${emulatorConfigControl(f, `emuCfg${i}`, model.initial[i])}${hint}</label>`;
     };
     let index = 0;
     const groups = schema.groups.map((g) => `<h4>${esc(tr(g.title))}</h4><div class="emu-config-grid">${g.fields.map((f) => control(f, index++)).join('')}</div>`).join('');
-    const missing = Object.values(current.files || {}).some((f) => !f.exists);
     const root = modal({
       title: t('emulator.configTitle', { name: emu.name }),
       body: `<p class="muted small">${esc(tr(schema.note).replaceAll('{name}', emu.name))}</p>
@@ -2847,17 +3582,7 @@
           kind: 'primary',
           keepOpen: true,
           onClick: async (close) => {
-            const changes = [];
-            fields.forEach((f, i) => {
-              let value = $(`#emuCfg${i}`, root).value.trim();
-              if (value === '' || value === initial[i]) return;
-              if (f.type === 'number') {
-                const n = Math.round(Number(value));
-                if (Number.isNaN(n)) return;
-                value = String(Math.min(f.max, Math.max(f.min, n)));
-              }
-              changes.push({ file: f.file, section: f.section, key: f.key, value });
-            });
+            const changes = emulatorConfigChanges(model, (i) => $(`#emuCfg${i}`, root).value);
             if (!changes.length) return close();
             try {
               await call(rc.emulators.saveConfig, emu.id, changes);
@@ -3196,32 +3921,62 @@
       return;
     }
     if (S.route.name !== 'storage') return;
-    const { systems: details, disk } = S.storage;
-    const rows = Object.entries(details)
-      .map(([id, sizes]) => ({ id, sizes, total: storageTotal(sizes), system: systemById(id) }))
-      .filter((r) => r.total > 0)
-      .sort((a, b) => b.total - a.total);
-    const sums = Object.fromEntries(STORAGE_KINDS.map(([k]) => [k, rows.reduce((n, r) => n + (r.sizes[k] || 0), 0)]));
+    const { disk } = S.storage;
+    const { rows, sums } = storageRows(S.storage.systems);
     const romcloud = storageTotal(sums);
-    const max = rows[0]?.total || 0;
     // Partition du dossier RomCloud : données de RomCloud par catégorie, autres fichiers, espace libre.
     const summary = disk ? `<div class="storage-summary">
         <div class="storage-bar big">${storageSegments(sums, disk.total)}<div class="seg other" style="width:${(Math.max(0, disk.total - disk.free - romcloud) / disk.total * 100).toFixed(3)}%" title="${esc(t('storage.other'))}"></div></div>
         <div class="muted small">${esc(t('storage.summary', { used: formatSize(romcloud), free: formatSize(disk.free), total: formatSize(disk.total), dir: S.settings.rootDir }))}</div>
       </div>` : '';
+    main.innerHTML = `<div class="page storage-page">${summary}${storageListHtml(rows, sums, disk)}</div>`;
+    bindStorageClear(main, rows);
+  }
+
+  /** Données de RomCloud par système (les plus gros d'abord) et totaux par catégorie. */
+  function storageRows(details) {
+    const rows = Object.entries(details)
+      .map(([id, sizes]) => ({ id, sizes, total: storageTotal(sizes), system: systemById(id) }))
+      .filter((r) => r.total > 0)
+      .sort((a, b) => b.total - a.total);
+    const sums = Object.fromEntries(STORAGE_KINDS.map(([k]) => [k, rows.reduce((n, r) => n + (r.sizes[k] || 0), 0)]));
+    return { rows, sums };
+  }
+
+  /** Liste par système (barre par catégorie, bouton de suppression) et légende. */
+  function storageListHtml(rows, sums, disk) {
+    const max = rows[0]?.total || 0;
     const legend = `<div class="storage-legend">${STORAGE_KINDS.map(([k, color]) => `<span><i style="background:${color}"></i>${esc(t(`storage.kind.${k}`))} <span class="muted">${esc(formatSize(sums[k]))}</span></span>`).join('')}
       ${disk ? `<span><i class="other"></i>${esc(t('storage.other'))}</span><span><i class="free"></i>${esc(t('storage.free'))} <span class="muted">${esc(formatSize(disk.free))}</span></span>` : ''}</div>`;
-    main.innerHTML = `<div class="page storage-page">${summary}
-      ${rows.length ? `<div class="storage-list">${rows.map((r) => `<div class="storage-row">
+    return `${rows.length ? `<div class="storage-list">${rows.map((r) => `<div class="storage-row">
           <div class="name"><strong>${esc(r.system?.name || r.id)}</strong><span class="muted small">${esc(formatSize(r.total))}</span></div>
           <div class="storage-bar">${storageSegments(r.sizes, max)}</div>
           <button class="icon-btn danger" data-clear="${esc(r.id)}" title="${esc(t('storage.clear'))}">${icon('trash')}</button>
         </div>`).join('')}</div>` : `<p class="muted">${esc(t('storage.empty'))}</p>`}
-      ${legend}</div>`;
-    for (const el of $$('[data-clear]', main)) {
+      ${legend}`;
+  }
+
+  function bindStorageClear(root, rows) {
+    for (const el of $$('[data-clear]', root)) {
       const row = rows.find((r) => r.id === el.dataset.clear);
       el.onclick = () => confirmClearSystem(row);
     }
+  }
+
+  /** Détail du stockage sous la section Stockage des paramètres, chargé après l'affichage. */
+  async function fillSettingsStorage() {
+    try {
+      S.storage = await call(rc.storage.details, S.systems);
+    } catch (err) {
+      const box = $('#storageDetails');
+      if (box) box.innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+      return;
+    }
+    const box = $('#storageDetails');
+    if (!box || S.route.name !== 'settings') return;
+    const { rows, sums } = storageRows(S.storage.systems);
+    box.innerHTML = storageListHtml(rows, sums, S.storage.disk);
+    bindStorageClear(box, rows);
   }
 
   /** Suppression des données d'un système : catégories cochées (sauvegardes décochées par défaut). */
@@ -3254,70 +4009,283 @@
             loadUsage();
             loadLocalGames();
             if (S.route.name === 'storage') renderStorage();
+            else if (S.route.name === 'settings') renderSettings();
           },
         },
       ],
     });
   }
 
+  // Sections des paramètres (colonne de gauche) ; Mode console seulement là où il est possible.
+  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'console', 'winupdate', 'about'];
+
+  /** Interrupteur (rôle switch) : piste colorée et pastille à droite quand il est actif. */
+  const switchHtml = (id, on, label, disabled = false) => `<button class="switch" role="switch" id="${id}" aria-checked="${on}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}><span></span></button>`;
+
+  /** Ligne d'un réglage : titre, explication, et la commande à droite. */
+  const settingRow = (title, hint, control) => `<div class="set-row"><div class="grow"><span class="name">${esc(title)}</span>${hint ? `<span class="hint">${esc(hint)}</span>` : ''}</div>${control}</div>`;
+
+  /** Choix en segments (Par nom / Par note, langues). */
+  const segmentHtml = (attr, options, current) => `<div class="segment">${options.map(([v, label]) => `<button data-${attr}="${v}" aria-pressed="${v === current}" class="${v === current ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>`;
+
+  /** Place occupée par système (les 4 plus gros, puis « Autres ») : barre et légende. */
+  function storageUsageHtml() {
+    const colors = ['var(--accent)', '#7ee2a8', '#ffb224', '#5eb0ef', '#8a8a96'];
+    const list = Object.entries(S.usage.systems || {}).filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]);
+    const used = list.reduce((n, [, v]) => n + v, 0);
+    const items = list.slice(0, 4).map(([id, size]) => ({ name: systemById(id)?.name || id, size }));
+    const rest = list.slice(4).reduce((n, [, v]) => n + v, 0);
+    if (rest) items.push({ name: t('settings.others'), size: rest });
+    const disk = S.usage.disk;
+    return `<div class="set-usage">
+      <div class="line between"><span>${esc(t('settings.used'))} <b>${esc(formatSize(used))}</b></span>${disk ? `<span>${esc(t('settings.freeSpace', { size: formatSize(disk.free) }))}</span>` : ''}</div>
+      <div class="set-bar">${items.map((x, i) => `<div style="width:${used ? ((x.size / used) * 100).toFixed(2) : 0}%;background:${colors[i]}"></div>`).join('')}</div>
+      ${items.length ? `<div class="set-legend">${items.map((x, i) => `<div><i style="background:${colors[i]}"></i><span class="grow">${esc(x.name)}</span><span class="muted">${esc(formatSize(x.size))}</span></div>`).join('')}</div>` : ''}
+    </div>`;
+  }
+
   async function renderSettings() {
     const s = S.settings;
-    const [version, emulators, keys] = await Promise.all([call(rc.app.version), call(rc.emulators.list), call(rc.keyboard.layout)]);
+    // Mode console : console seulement là où il est possible, Mise à jour Windows seulement en mode console.
+    const sections = SETTINGS_SECTIONS.filter((id) => (id !== 'console' || S.shell.available) && (id !== 'winupdate' || S.shell.active));
+    const section = sections.includes(S.settingsSection) ? S.settingsSection : 'server';
+    const [version, emulators, keys] = await Promise.all([
+      call(rc.app.version),
+      section === 'emulators' ? call(rc.emulators.list) : [],
+      section === 'keyboard' ? call(rc.keyboard.layout) : null,
+      // Place occupée par système et espace libre, relus à l'ouverture du stockage.
+      section === 'storage' ? loadUsage() : null,
+    ]);
+    if (S.route.name !== 'settings') return;
     // Nom des systèmes du serveur quand ils existent, sinon l'identifiant court.
     const systemLabel = (id) => S.systems.find((x) => x.shortname === id || x.id === id)?.name;
-    setTopbar({ title: t('settings.title') });
+    setTopbar({ title: '', right: settingsBtn() });
+    document.body.classList.add('settings-screen');
     const langs = [['system', t('settings.system')], ['fr', 'Français'], ['en', 'English']];
-    $('#main').innerHTML = `<div class="page"><div class="settings">
-      <h3>${esc(t('settings.server'))}</h3>
-      <label>${esc(t('settings.serverUrl'))}<input type="text" id="serverUrl" value="${esc(s.serverUrl)}"></label>
-      <label>${esc(t('settings.apiKey'))}<input type="password" id="apiKey" value="${esc(s.apiKey)}"></label>
-      <div class="line"><button class="btn" id="testBtn">${esc(t('settings.test'))}</button><span id="testResult" class="muted" style="align-self:center"></span></div>
+    const title = (id) => t(`settings.section.${id}`);
+    const panels = {
+      server: `<div class="set-card">
+          <label class="set-field">${esc(t('settings.serverUrl'))}<input type="text" id="serverUrl" value="${esc(s.serverUrl)}"></label>
+          <label class="set-field">${esc(t('settings.apiKey'))}<input type="password" id="apiKey" value="${esc(s.apiKey)}"></label>
+          <div class="line"><button class="btn primary" id="testBtn">${esc(t('settings.test'))}</button><button class="btn" id="saveBtn">${esc(t('app.save'))}</button><span id="testResult" class="muted"></span></div>
+        </div>
+        <div class="set-card rows">${settingRow(t('settings.autoUploadStates'), t('settings.autoUploadStatesHint'), switchHtml('autoUploadStates', s.autoUploadStates !== false, t('settings.autoUploadStates')))}</div>`,
+      display: `<div class="set-card rows">
+          ${settingRow(t('settings.hideUnidentified'), t('settings.hideUnidentifiedHint'), switchHtml('hideUnidentified', Boolean(s.hideUnidentified), t('settings.hideUnidentified')))}
+          ${settingRow(t('settings.gameOrder'), t('settings.gameOrderHint'), segmentHtml('order', [['name', t('settings.order.name')], ['rating', t('settings.order.rating')]], s.gameOrder || 'name'))}
+          ${settingRow(t('settings.language'), '', segmentHtml('lang', langs, s.language))}
+        </div>`,
+      storage: `<div class="set-card">
+          <div class="line"><div class="grow"><span class="label">${esc(t('settings.rootDir'))}</span><span class="mono big" id="rootDirText">${esc(s.rootDir)}</span></div>
+            <button class="btn" id="rootBrowse">${esc(t('settings.chooseFolder'))}</button></div>
+          ${storageUsageHtml()}
+        </div>
+        <p class="set-hint">${esc(t('settings.rootHint'))}</p>
+        <h2 class="set-sub">${esc(t('settings.storageDetails'))}</h2>
+        <div class="set-card storage-page" id="storageDetails">${S.storage ? (() => { const { rows, sums } = storageRows(S.storage.systems); return storageListHtml(rows, sums, S.storage.disk); })() : `<p class="muted">${esc(t('app.loading'))}</p>`}</div>`,
+      emulators: `<p class="set-hint">${esc(t('settings.emulatorsHint'))}</p>
+        <div class="line"><button class="btn" id="detectBtn">${icon('search', 18)} ${esc(t('emulator.detect'))}</button></div>
+        <div class="emu-list">${emulators.map((e) => `<div class="emu-item set-card">
+          <div class="emu-head"><strong>${esc(e.name)}</strong>
+            <span class="${e.path ? 'good' : 'muted'}">${esc(e.path || t('emulator.notFound'))}</span></div>
+          <div class="muted small">${esc(t('settings.emulatorSystems', { list: e.systems.map((id, i) => systemLabel(id) || e.systemNames[i]).join(', ') }))}${e.direct ? '' : ` · ${esc(t('emulator.noDirect'))}`}</div>
+          ${emulatorBlock(e, { compact: true })}
+        </div>`).join('')}</div>`,
+      keyboard: keys ? `<p class="set-hint">${esc(t('settings.keyboardHint'))}</p>
+        <div class="set-card"><div class="key-grid">${keys.buttons.map((b) => `<div class="key-row">
+          <span>${esc(buttonLabel(b))}</span>
+          <button class="btn key-btn" data-key="${b}"></button>
+          <button class="icon-btn" data-key-clear="${b}" title="${esc(t('settings.keyClear'))}">${icon('close', 16)}</button>
+        </div>`).join('')}</div></div>
+        <div class="line"><button class="btn" id="keysReset">${esc(t('settings.keyReset'))}</button></div>` : '',
+      console: shellSettingsHtml(),
+      winupdate: `<div id="wuPanel">${winUpdateHtml()}</div>`,
+      about: `<div class="set-card rows">
+          ${settingRow(t('settings.versionShort', { v: version }), t('settings.versionHint'), '')}
+          ${settingRow(t('report.section'), t('report.hint'), `<button class="btn" id="reportBtn">${esc(t('report.send'))}</button>`)}
+        </div>`,
+    };
+    $('#main').innerHTML = `<div class="set-page">
+      <nav class="set-nav" aria-label="${esc(t('settings.title'))}">
+        <span class="set-nav-title">${esc(t('settings.title'))}</span>
+        ${sections.map((id) => `<button data-section="${id}" class="${id === section ? 'on' : ''}"${id === section ? ' aria-current="page"' : ''}>${esc(title(id))}</button>`).join('')}
+        <span class="grow"></span>
+        <span class="set-version">${esc(t('settings.version', { v: version }))}</span>
+      </nav>
+      <div class="set-main"><div class="set-content">
+        <h1>${esc(title(section))}</h1>
+        ${panels[section]}
+      </div></div>
+    </div>`;
 
-      <h3>${esc(t('settings.language'))}</h3>
-      <div class="line">${langs.map(([code, label]) => `<button class="chip${s.language === code ? ' selected' : ''}" data-lang="${code}">${esc(label)}</button>`).join('')}</div>
+    for (const el of $$('[data-section]')) {
+      el.onclick = () => {
+        if (S.settingsSection === el.dataset.section) return;
+        S.settingsSection = el.dataset.section;
+        renderSettings().then(() => $(`[data-section="${el.dataset.section}"]`)?.focus());
+      };
+    }
+    const flip = (el) => {
+      const on = el.getAttribute('aria-checked') !== 'true';
+      el.setAttribute('aria-checked', String(on));
+      return on;
+    };
+    if (section === 'server') bindServerSettings();
+    if (section === 'display') {
+      // Appliqué tout de suite : listes de jeux rechargées à la prochaine ouverture d'un système.
+      $('#hideUnidentified').onclick = async (e) => {
+        S.settings = await call(rc.settings.save, { hideUnidentified: flip(e.currentTarget) });
+        S.games = { ...S.games, systemId: null, list: [] };
+      };
+      for (const el of $$('[data-lang]')) {
+        el.onclick = async () => {
+          S.settings = await call(rc.settings.save, { language: el.dataset.lang });
+          window.I18N.setLanguage(S.settings.effectiveLanguage);
+          paintTopbarTexts();
+          renderSettings().then(() => $(`[data-lang="${el.dataset.lang}"]`)?.focus());
+        };
+      }
+      for (const el of $$('[data-order]')) {
+        el.onclick = async () => {
+          S.settings = await call(rc.settings.save, { gameOrder: el.dataset.order });
+          S.games = { ...S.games, systemId: null, list: [] };
+          for (const b of $$('[data-order]')) {
+            b.classList.toggle('on', b === el);
+            b.setAttribute('aria-pressed', String(b === el));
+          }
+        };
+      }
+    }
+    if (section === 'storage') {
+      if (S.storage) bindStorageClear($('#storageDetails'), storageRows(S.storage.systems).rows);
+      fillSettingsStorage();
+      // Nouveau dossier enregistré tout de suite (les fichiers déjà présents ne sont pas déplacés).
+      $('#rootBrowse').onclick = async () => {
+        const dir = await call(rc.dialog.pickFolder);
+        if (!dir) return;
+        S.settings = await call(rc.settings.save, { rootDir: dir });
+        toast(t('settings.saved'));
+        await refreshDownloaded();
+        await loadUsage();
+        if (S.route.name === 'settings') renderSettings();
+      };
+    }
+    if (section === 'emulators') {
+      $('#detectBtn').onclick = (e) => detectEmulators(e.currentTarget);
+      for (const e of emulators) bindEmulatorBlock($('#main'), e, () => renderSettings());
+    }
+    if (section === 'keyboard') bindKeyboard(keys);
+    if (section === 'console') bindShellSettings();
+    if (section === 'winupdate') {
+      bindWinUpdate();
+      if (!S.winUpdate.data && !S.winUpdate.searching) refreshWinUpdate(true);
+    }
+    if (section === 'about') $('#reportBtn').onclick = showReport;
+  }
 
-      <h3>${esc(t('report.section'))}</h3>
-      <p class="muted">${esc(t('report.hint'))}</p>
-      <div class="line"><button class="btn" id="reportBtn">${esc(t('report.send'))}</button></div>
+  // ---------------------------------------------------------------------------
+  // Mise à jour Windows (paramètres du mode console) : état, recherche, installation par Windows
+  // ---------------------------------------------------------------------------
 
-      <h3>${esc(t('settings.display'))}</h3>
-      <label class="check"><input type="checkbox" id="hideUnidentified"${s.hideUnidentified ? ' checked' : ''}> ${esc(t('settings.hideUnidentified'))}</label>
-      <p class="muted">${esc(t('settings.hideUnidentifiedHint'))}</p>
-      <label class="check"><input type="checkbox" id="autoUploadStates"${s.autoUploadStates !== false ? ' checked' : ''}> ${esc(t('settings.autoUploadStates'))}</label>
-      <p class="muted">${esc(t('settings.autoUploadStatesHint'))}</p>
-      <label>${esc(t('settings.gameOrder'))}</label>
-      <div class="line">${['name', 'rating'].map((o) => `<button class="chip${(s.gameOrder || 'name') === o ? ' selected' : ''}" data-order="${o}">${esc(t(`settings.order.${o}`))}</button>`).join('')}</div>
-      <p class="muted">${esc(t('settings.gameOrderHint'))}</p>
+  const winUpdateShown = () => S.route.name === 'settings' && S.settingsSection === 'winupdate' && $('#wuPanel');
 
-      ${shellSettingsHtml()}
+  function winUpdateHtml() {
+    const w = S.winUpdate;
+    const d = w.data;
+    if (!d) {
+      return `<div class="set-card"><p class="${w.error ? 'bad' : 'muted'}">${esc(w.error || t('wu.searching'))}</p>
+        ${w.error ? `<div class="line"><button class="btn" id="wuSearch">${esc(t('wu.search'))}</button></div>` : ''}</div>`;
+    }
+    const dateText = (iso) => new Date(iso).toLocaleString(window.I18N.language, { dateStyle: 'medium', timeStyle: 'short' });
+    const required = d.updates.filter((u) => !u.optional);
+    const optional = d.updates.length - required.length;
+    const state = d.rebootRequired ? t('wu.reboot') : w.installing ? t('wu.installing') : required.length ? t('wu.available', { n: required.length }) : t('wu.upToDate');
+    const action = d.rebootRequired
+      ? `<button class="btn primary" id="wuRestart">${esc(t('wu.restart'))}</button>`
+      : required.length && !w.installing ? `<button class="btn primary" id="wuInstall">${esc(t('wu.install'))}</button>` : '';
+    const search = `<button class="btn" id="wuSearch"${w.searching ? ' disabled' : ''}>${esc(w.searching ? t('wu.searching') : t('wu.search'))}</button>`;
+    return `<div class="set-card rows">
+        ${settingRow(state, d.lastSearch ? t('wu.lastSearch', { date: dateText(d.lastSearch) }) : t('wu.never'), `<div class="line">${action}${search}</div>`)}
+        ${required.map((u) => `<div class="set-row"><div class="grow"><span class="name wu-title">${esc(u.title)}</span>
+          <span class="hint">${esc([u.size ? formatSize(u.size) : '', u.downloaded ? t('wu.downloaded') : '', u.reboot ? t('wu.needsRestart') : ''].filter(Boolean).join(' · '))}</span></div></div>`).join('')}
+      </div>
+      ${optional ? `<p class="set-hint">${esc(t('wu.optional', { n: optional }))}</p>` : ''}
+      ${w.error ? `<p class="set-hint bad">${esc(w.error)}</p>` : ''}
+      <div class="set-note">${icon('info', 20)}<span>${esc(t('wu.note'))}</span></div>
+      ${d.activity?.length ? `<h2 class="set-sub">${esc(t('wu.activity'))}</h2>
+        <div class="set-card rows">${d.activity.map((a) => `<div class="set-row"><div class="grow"><span>${esc(a.text)}</span><span class="hint">${esc(dateText(a.time))}</span></div></div>`).join('')}</div>` : ''}`;
+  }
 
-      <h3>${esc(t('settings.storage'))}</h3>
-      <label>${esc(t('settings.rootDir'))}<span class="line"><input type="text" id="rootDir" value="${esc(s.rootDir)}"><button class="btn" id="rootBrowse">${esc(t('settings.browse'))}</button></span></label>
-      <p class="muted">${esc(t('settings.rootHint'))}</p>
+  function paintWinUpdate() {
+    const panel = winUpdateShown();
+    if (!panel) return;
+    const had = document.activeElement?.id;
+    panel.innerHTML = winUpdateHtml();
+    bindWinUpdate();
+    if (had && $(`#${had}`)) $(`#${had}`).focus();
+  }
 
-      <h3>${esc(t('settings.emulators'))}</h3>
-      <p class="muted">${esc(t('settings.emulatorsHint'))}</p>
-      <div class="line"><button class="btn" id="detectBtn">${icon('search', 18)} ${esc(t('emulator.detect'))}</button></div>
-      <div class="emu-list">${emulators.map((e) => `<div class="emu-item">
-        <div class="emu-head"><strong>${esc(e.name)}</strong>
-          <span class="${e.path ? 'good' : 'muted'}">${esc(e.path || t('emulator.notFound'))}</span></div>
-        <div class="muted small">${esc(t('settings.emulatorSystems', { list: e.systems.map((id, i) => systemLabel(id) || e.systemNames[i]).join(', ') }))}${e.direct ? '' : ` · ${esc(t('emulator.noDirect'))}`}</div>
-        ${emulatorBlock(e, { compact: true })}
-      </div>`).join('')}</div>
+  /** État relu ; [online] : nouvelle recherche sur les serveurs de Microsoft (une dizaine de secondes). */
+  async function refreshWinUpdate(online, { quiet = false } = {}) {
+    const w = S.winUpdate;
+    if (!quiet) {
+      w.searching = true;
+      paintWinUpdate();
+    }
+    try {
+      w.data = await call(rc.winUpdate.status, online);
+      w.error = w.data.error || null;
+    } catch (err) {
+      w.error = err.message;
+    }
+    if (!quiet) w.searching = false;
+    paintWinUpdate();
+  }
 
-      <h3>${esc(t('settings.keyboard'))}</h3>
-      <p class="muted">${esc(t('settings.keyboardHint'))}</p>
-      <div class="key-grid">${keys.buttons.map((b) => `<div class="key-row">
-        <span>${esc(buttonLabel(b))}</span>
-        <button class="btn key-btn" data-key="${b}"></button>
-        <button class="icon-btn" data-key-clear="${b}" title="${esc(t('settings.keyClear'))}">${icon('close', 16)}</button>
-      </div>`).join('')}</div>
-      <div class="line"><button class="btn" id="keysReset">${esc(t('settings.keyReset'))}</button></div>
+  /**
+   * Installation confiée au service de Windows : état relu toutes les 15 s (informations déjà connues
+   * de Windows, sans nouvelle recherche) jusqu'à ce qu'il ne reste rien à installer, qu'un
+   * redémarrage soit demandé, ou au bout d'une heure.
+   */
+  async function installWinUpdate() {
+    const w = S.winUpdate;
+    w.installing = true;
+    paintWinUpdate();
+    try {
+      await call(rc.winUpdate.install);
+      toast(t('wu.installStarted'));
+    } catch (err) {
+      w.installing = false;
+      w.error = err.message;
+      paintWinUpdate();
+      return;
+    }
+    const until = Date.now() + 3600_000;
+    clearInterval(w.timer);
+    w.timer = setInterval(async () => {
+      await refreshWinUpdate(false, { quiet: true });
+      const left = (w.data?.updates || []).filter((u) => !u.optional).length;
+      if (!left || w.data?.rebootRequired || Date.now() > until) {
+        clearInterval(w.timer);
+        w.installing = false;
+        paintWinUpdate();
+      }
+    }, 15000);
+  }
 
-      <div class="line" style="margin-top:14px"><button class="btn primary" id="saveBtn">${esc(t('app.save'))}</button></div>
-      <p class="muted">${esc(t('settings.version', { v: version }))}</p>
-    </div></div>`;
+  function bindWinUpdate() {
+    $('#wuSearch')?.addEventListener('click', () => refreshWinUpdate(true));
+    $('#wuInstall')?.addEventListener('click', installWinUpdate);
+    $('#wuRestart')?.addEventListener('click', () => call(rc.shellMode.power, 'restart').catch((err) => toast(err.message, { type: 'error' })));
+  }
 
+  /** Serveur : test de la connexion, adresse et clé enregistrées (systèmes rechargés si elles changent). */
+  function bindServerSettings() {
+    $('#autoUploadStates').onclick = async (e) => {
+      const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+      e.currentTarget.setAttribute('aria-checked', String(on));
+      S.settings = await call(rc.settings.save, { autoUploadStates: on });
+    };
     $('#testBtn').onclick = async () => {
       const out = $('#testResult');
       out.className = 'muted';
@@ -3337,51 +4305,17 @@
         out.textContent = err.message;
       }
     };
-    for (const el of $$('[data-lang]')) {
-      el.onclick = async () => {
-        S.settings = await call(rc.settings.save, { language: el.dataset.lang });
-        window.I18N.setLanguage(S.settings.effectiveLanguage);
-        renderSettings();
-      };
-    }
-    // Appliqué tout de suite : listes de jeux rechargées à la prochaine ouverture d'un système.
-    $('#hideUnidentified').onchange = async (e) => {
-      S.settings = await call(rc.settings.save, { hideUnidentified: e.target.checked });
-      S.games = { ...S.games, systemId: null, list: [] };
-    };
-    $('#reportBtn').onclick = showReport;
-    $('#autoUploadStates').onchange = async (e) => {
-      S.settings = await call(rc.settings.save, { autoUploadStates: e.target.checked });
-    };
-    for (const el of $$('[data-order]')) {
-      el.onclick = async () => {
-        S.settings = await call(rc.settings.save, { gameOrder: el.dataset.order });
-        S.games = { ...S.games, systemId: null, list: [] };
-        for (const chip of $$('[data-order]')) chip.classList.toggle('selected', chip === el);
-      };
-    }
-    $('#rootBrowse').onclick = async () => {
-      const dir = await call(rc.dialog.pickFolder);
-      if (dir) $('#rootDir').value = dir;
-    };
-    $('#detectBtn').onclick = (e) => detectEmulators(e.currentTarget);
-    for (const e of emulators) bindEmulatorBlock($('#main'), e, () => renderSettings());
-    bindKeyboard(keys);
-    bindShellSettings();
     $('#saveBtn').onclick = async () => {
       const before = S.settings.serverUrl + S.settings.apiKey;
       S.settings = await call(rc.settings.save, {
         serverUrl: $('#serverUrl').value,
         apiKey: $('#apiKey').value.trim(),
-        rootDir: $('#rootDir').value,
       });
       toast(t('settings.saved'));
       if (before !== S.settings.serverUrl + S.settings.apiKey) {
         S.games = { ...S.games, systemId: null, list: [] };
         await loadSystems();
       }
-      S.history = [];
-      go({ name: 'systems' }, { replace: true });
     };
   }
 
@@ -3428,7 +4362,7 @@
         toast(t('download.done', { title: event.title }), { action: t('action.play'), onAction: () => onGameClick(system, game) });
       }
       if (S.route.name === 'games') renderGamesBody();
-      else if (S.route.name === 'systems' && S.search.query) renderSystemsBody();
+      else if (rootScreen() && S.search.query) renderRootBody();
     } else if (event?.type === 'abandoned') {
       // Téléchargement abandonné : fichiers reçus supprimés (jeu PC mis à jour : plus sur le PC).
       await refreshDownloaded();
@@ -3592,6 +4526,7 @@
   document.addEventListener('padmenu', () => {
     if (S.shell.active) openPowerMenu();
   });
+  document.addEventListener('padtab', (e) => switchTab(e.detail));
   rc.shellMode.onMenu(() => openPowerMenu());
   rc.shellMode.onUpdate((state) => {
     S.shell = state;
@@ -3612,21 +4547,20 @@
   function shellSettingsHtml() {
     if (!S.shell.available) return '';
     const other = S.shell.other ? `<p class="bad">${esc(t('shell.errors.other', { program: S.shell.other }))}</p>` : '';
-    return `<h3>${esc(t('shell.section'))}</h3>
-      <label class="check"><input type="checkbox" id="shellMode"${S.shell.enabled ? ' checked' : ''}${S.shell.other ? ' disabled' : ''}> ${esc(t('shell.enable'))}</label>
-      <p class="muted">${esc(t('shell.enableHint'))}</p>
-      <p class="muted">${esc(t('shell.escapeHint'))}</p>${other}
-      <p class="muted" id="shellNote">${S.shell.enabled !== S.shell.active && !S.shell.other ? esc(t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession')) : ''}</p>`;
+    return `<div class="set-card rows">${settingRow(t('shell.enableShort'), t('shell.enableHint'), switchHtml('shellMode', Boolean(S.shell.enabled), t('shell.enableShort'), Boolean(S.shell.other)))}</div>
+      <div class="set-note">${icon('info', 20)}<span>${esc(t('shell.escapeHint'))}</span></div>${other}
+      <p class="set-hint" id="shellNote">${S.shell.enabled !== S.shell.active && !S.shell.other ? esc(t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession')) : ''}</p>`;
   }
 
   function bindShellSettings() {
     const box = $('#shellMode');
     if (!box) return;
-    box.onchange = async () => {
+    box.onclick = async () => {
+      const on = box.getAttribute('aria-checked') !== 'true';
       try {
-        S.shell = await call(rc.shellMode.setEnabled, box.checked);
+        S.shell = await call(rc.shellMode.setEnabled, on);
+        box.setAttribute('aria-checked', String(Boolean(S.shell.enabled)));
       } catch (err) {
-        box.checked = !box.checked;
         toast(err.message, { type: 'error' });
         return;
       }
@@ -3652,12 +4586,27 @@
   $('#backBtn').innerHTML = icon('back');
   $('#backBtn').title = t('app.back');
   $('#backBtn').onclick = back;
+  /** Textes fixes de la barre du haut, à reposer quand la langue change. */
+  function paintTopbarTexts() {
+    $('#backBtn').title = t('app.back');
+    $('#navHome').textContent = t('nav.home');
+    $('#navSystems').textContent = t('nav.systems');
+    paintProfileButtons();
+  }
+  paintTopbarTexts();
   // Navigation à la manette ; touches rappelées à la première utilisation.
   window.RomCloudGamepad.start();
+  // Clavier virtuel sur les champs de texte : en mode console, ou quand la manette sert.
+  window.RomCloudOsk.init({
+    enabled: () => Boolean(S.shell.active) || document.body.classList.contains('pad-input'),
+    language: () => window.I18N.language,
+    labels: () => ({ space: t('osk.space'), enter: t('osk.enter'), help: t('osk.help') }),
+  });
   document.addEventListener('padconnected', () => toast(t('pad.connected'), { duration: 8000 }));
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && $('#modalRoot').innerHTML) $('#modalRoot').innerHTML = '';
-    else if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && S.route.name !== 'systems' && !e.target.matches('input')) back();
+    else if (e.key === 'Escape' && (setup || exePopup)) closeSetup();
+    else if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !rootScreen() && !e.target.matches('input')) back();
   });
   // Bouton « précédent » de la souris (bouton 3) : fenêtre ouverte fermée, sinon retour, là où la
   // flèche de retour est affichée ; bouton « suivant » (bouton 4) : clic sur ce qui est sous le
@@ -3706,7 +4655,7 @@
   function snapCards() {
     const main = $('#main');
     const head = $('.carousel-head', main);
-    const items = $('.carousel', main) ? $$('.row', main) : $$('.system-card, .cards-grid .game-card, .list-row', main);
+    const items = $('.carousel', main) ? $$('.row', main) : $$('.system-card, .cards-grid .game-card', main);
     if (!items.length) return;
     const top = main.getBoundingClientRect().top + (head ? head.offsetHeight : 0);
     const boxes = items.map((el) => el.getBoundingClientRect());
@@ -3785,10 +4734,11 @@
   (async function init() {
     S.settings = await call(rc.settings.get);
     window.I18N.setLanguage(S.settings.effectiveLanguage);
-    $('#backBtn').title = t('app.back');
+    paintTopbarTexts();
     S.downloads = await call(rc.downloads.states);
     S.cast = await call(rc.cast.state);
     S.account = await call(rc.account.state).catch(() => ({ signedIn: false }));
+    paintProfileButtons();
     // Mode en ligne ou hors ligne : le serveur est sondé une fois à l'ouverture (hors ligne, il n'est
     // plus interrogé jusqu'à ce que la pastille soit touchée).
     S.connectivity = await call(S.settings.serverUrl ? rc.connectivity.check : rc.connectivity.state).catch(() => S.connectivity);

@@ -1,7 +1,8 @@
 // Navigation dans l'interface à la manette (API Gamepad, disposition « standard » : Xbox, DualShock…).
 // Croix ou stick gauche : déplace le focus vers l'élément le plus proche dans cette direction ;
-// A : valider ; B : retour (comme Échap) ; X : fiche du jeu ; Y : recherche ; LB / RB : filtre
-// précédent / suivant ; Start : évènement « padmenu » (menu d'alimentation du mode console) ; stick
+// A : valider ; B : retour (comme Échap) ; X : fiche du jeu ; Y : recherche ;
+// L / R : évènement « padtab » (onglet précédent / suivant : Accueil, Systèmes, Paramètres,
+// Lobby, Profil) ; Start : évènement « padmenu » (menu d'alimentation du mode console) ; stick
 // droit : défilement. Ignorée quand la fenêtre n'a pas le focus (jeu lancé) ou quand la page lit
 // elle-même les manettes (classe « pad-capture » de body). Chargé par la page
 // (window.RomCloudGamepad) et par les tests (module CommonJS).
@@ -71,7 +72,10 @@
 
     /** Portée de la navigation : la fenêtre ouverte, sinon la page (et les notifications). */
     function candidates() {
-      const modal = document.querySelector('#modalRoot .modal');
+      // Fenêtre ouverte, sinon la popup d'un système (émulateur et manettes).
+      // Clavier virtuel ouvert : ses touches seulement.
+      const osk = document.body.classList.contains('osk-open') && document.querySelector('#osk');
+      const modal = osk || document.querySelector('#modalRoot .modal') || document.querySelector('#setupRoot .setup');
       const roots = modal ? [modal] : [document.querySelector('.topbar'), document.querySelector('#banners'), document.querySelector('#main'), document.querySelector('#toasts')];
       const list = [];
       for (const root of roots) {
@@ -91,14 +95,46 @@
     function focus(el) {
       if (!el.matches('button, input, select, a[href]') && !el.hasAttribute('tabindex')) el.tabIndex = -1;
       el.focus({ preventScroll: true });
-      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      // Bannière fixe du carrousel : l'élément ne doit pas rester caché dessous.
       const head = document.querySelector('.carousel-head');
-      if (head && !head.contains(el)) {
-        const hidden = head.getBoundingClientRect().bottom - el.getBoundingClientRect().top;
-        if (hidden > 0) document.querySelector('#main').scrollTop -= hidden + 12;
+      const row = head && el.closest('.carousel .row');
+      if (row) {
+        // Carrousel : la rangée de l'élément monte juste sous la bannière (toujours la plus haute
+        // affichée, comme au cran de la molette) ; la rangée défile de côté jusqu'à lui.
+        const track = el.closest('.row-track');
+        if (track) {
+          const t = track.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          const margin = 28;
+          if (r.left < t.left + margin) track.scrollLeft -= t.left + margin - r.left;
+          else if (r.right > t.right - margin) track.scrollLeft += r.right - (t.right - margin);
+        }
+        document.querySelector('#main').scrollTo({ top: Math.max(0, row.offsetTop - head.offsetHeight), behavior: 'smooth' });
+      } else {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        // Bannière fixe du carrousel : l'élément ne doit pas rester caché dessous.
+        if (head && !head.contains(el)) {
+          const hidden = head.getBoundingClientRect().bottom - el.getBoundingClientRect().top;
+          if (hidden > 0) document.querySelector('#main').scrollTop -= hidden + 12;
+        }
       }
       lastRect = el.getBoundingClientRect();
+    }
+
+    /**
+     * Carrousel, passage à une autre rangée : son premier élément (rangée remise au début), et la
+     * rangée quittée revient aussi au début ; sinon [target] tel quel.
+     */
+    function rowStart(current, target) {
+      const from = current.closest('.carousel .row');
+      const to = target.closest('.carousel .row');
+      if (!to || to === from) return target;
+      const first = [...to.querySelectorAll('[data-card], [data-system]')].find((el) => el.getBoundingClientRect().width);
+      for (const track of [from, to].map((row) => row?.querySelector('.row-track')).filter(Boolean)) {
+        track.style.scrollBehavior = 'auto';
+        track.scrollLeft = 0;
+        track.style.scrollBehavior = '';
+      }
+      return first || target;
     }
 
     function move(dir) {
@@ -120,11 +156,18 @@
         if (first) focus(first.el);
         return;
       }
+      // Barre du haut vers le bas, accueil ou recherche (bannière sans bouton) : première carte de la première rangée.
+      if (dir === 'down' && current.closest('.topbar')) {
+        const first = list.find((c) => c.el.matches('.carousel.home .row [data-card], .carousel.home .row [data-system]'));
+        if (first) return focus(first.el);
+      }
       const from = current.getBoundingClientRect();
       const others = list.filter((c) => c.el !== current);
       // Haut / bas : à défaut d'élément en face, le plus proche de ce côté (barre du haut, bannière).
       const target = pickTarget(from, others, dir) || (dir === 'up' || dir === 'down' ? pickTarget(from, others, dir, false) : null);
-      if (target) return focus(target.el);
+      if (target) return focus(rowStart(current, target.el));
+      // Clavier virtuel, haut depuis sa première rangée : retour au champ de texte.
+      if (dir === 'up' && current.closest('#osk')) return globalThis.RomCloudOsk?.focusField();
       // Plus rien dans cette direction : la page défile (texte de la fiche d'un jeu).
       if (dir === 'up' || dir === 'down') scroll(dir === 'down' ? 1 : -1);
     }
@@ -156,19 +199,18 @@
     }
 
     function search() {
-      const box = document.querySelector('#globalSearch, #gameSearch');
+      const box = document.querySelector('#globalSearch, #gameSearch:not(.hidden)');
+      // Champ caché : la loupe de la barre du haut l'affiche (et y place le focus).
       if (box) focus(box);
+      else document.querySelector('[data-action="search"]')?.click();
     }
 
-    /** Filtre précédent / suivant (Tous, Téléchargés, À télécharger). */
-    function cycleFilter(step) {
-      const chips = [...document.querySelectorAll('[data-filter]')];
-      if (!chips.length) return;
-      const i = chips.findIndex((c) => c.classList.contains('selected'));
-      chips[(i + step + chips.length) % chips.length].click();
-    }
+    const ACTIONS = { [BTN.A]: activate, [BTN.B]: back, [BTN.X]: details, [BTN.Y]: search, [BTN.START]: () => document.dispatchEvent(new CustomEvent('padmenu')),
+      [BTN.LB]: () => document.dispatchEvent(new CustomEvent('padtab', { detail: -1 })),
+      [BTN.RB]: () => document.dispatchEvent(new CustomEvent('padtab', { detail: 1 })) };
 
-    const ACTIONS = { [BTN.A]: activate, [BTN.B]: back, [BTN.X]: details, [BTN.Y]: search, [BTN.LB]: () => cycleFilter(-1), [BTN.RB]: () => cycleFilter(1), [BTN.START]: () => document.dispatchEvent(new CustomEvent('padmenu')) };
+    /** Clavier virtuel ouvert : ces boutons lui sont envoyés (voir osk.js). */
+    const OSK_BUTTONS = { [BTN.A]: 'A', [BTN.B]: 'B', [BTN.X]: 'X', [BTN.Y]: 'Y', [BTN.LB]: 'LB', [BTN.RB]: 'RB', [BTN.START]: 'START' };
 
     function snapshot() {
       const pressed = new Set();
@@ -201,8 +243,13 @@
         held = dir ? { dir, next: Infinity } : null;
       } else {
         const fresh = [...pressed].filter((b) => !prev.has(b) && ACTIONS[b]);
-        if (fresh.length || dir) document.body.classList.add('pad-nav');
-        for (const b of fresh) ACTIONS[b]();
+        // « pad-input » : la manette sert vraiment (clavier virtuel sur les champs de texte).
+        if (fresh.length || dir) document.body.classList.add('pad-nav', 'pad-input');
+        const osk = document.body.classList.contains('osk-open');
+        for (const b of fresh) {
+          if (osk && OSK_BUTTONS[b]) document.dispatchEvent(new CustomEvent('oskbutton', { detail: OSK_BUTTONS[b] }));
+          else ACTIONS[b]();
+        }
         prev = pressed;
         if (!dir) held = null;
         else if (!held || held.dir !== dir) {
@@ -230,8 +277,29 @@
       running = true;
       requestAnimationFrame(frame);
     });
+    // Clavier : les flèches déplacent la sélection comme la croix de la manette, Entrée vaut A
+    // (Échap vaut déjà B). Dans un champ de texte, gauche / droite et Entrée restent au champ.
+    const ARROWS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+    window.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (document.body.classList.contains('pad-capture')) return;
+      const dir = ARROWS[e.key];
+      if (!dir && e.key !== 'Enter') return;
+      const el = active();
+      const text = el?.matches('textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=range])');
+      if (text && (e.key === 'Enter' || dir === 'left' || dir === 'right')) return;
+      if (el?.matches('input[type=range]') && (dir === 'left' || dir === 'right')) return;
+      e.preventDefault();
+      document.body.classList.add('pad-nav');
+      if (dir) move(dir);
+      else if (!e.repeat) activate();
+    });
     // Souris : plus de cadre de sélection de la manette.
     window.addEventListener('mousemove', () => document.body.classList.remove('pad-nav'));
+    // Clic ou frappe d'un caractère : retour à la souris et au clavier (clavier virtuel plus ouvert
+    // tout seul hors mode console).
+    window.addEventListener('mousedown', (e) => { if (!e.target.closest?.('#osk')) document.body.classList.remove('pad-input'); });
+    window.addEventListener('keydown', (e) => { if (e.key.length === 1 && !document.activeElement?.closest?.('#osk')) document.body.classList.remove('pad-input'); }, true);
   }
 
   return { pickTarget, nearest, start };

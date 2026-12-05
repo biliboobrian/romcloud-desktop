@@ -12,7 +12,6 @@ fn defaults() -> Map<String, Value> {
         "serverUrl": "",
         "apiKey": "",
         "language": "system",
-        "view": "carousel",
         "emulators": {},
         "emulatorPaths": {},
         "emulatorArgs": {},

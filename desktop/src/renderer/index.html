@@ -12,6 +12,12 @@
 <body>
   <header class="topbar">
     <button class="icon-btn hidden" id="backBtn"></button>
+    <!-- Profil (avatar et nom), puis les deux écrans racines. -->
+    <button class="profile-chip" data-action="profile"><span class="avatar" id="profileAvatar"></span><span id="profileName"></span></button>
+    <nav class="main-nav" id="mainNav">
+      <button class="nav-link" data-nav="home" id="navHome"></button>
+      <button class="nav-link" data-nav="systems" id="navSystems"></button>
+    </nav>
     <div class="title-block">
       <div class="title-row">
         <h1 id="title">RomCloud</h1>
@@ -26,11 +32,13 @@
   </header>
   <div id="banners"></div>
   <main id="main"></main>
+  <div id="setupRoot"></div>
   <div id="modalRoot"></div>
   <div id="toasts" class="toasts"></div>
   <script src="i18n.js"></script>
   <script src="criteria.js"></script>
   <script src="gamepad.js"></script>
+  <script src="osk.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

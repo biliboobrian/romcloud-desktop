@@ -151,6 +151,7 @@
     pads: { start: call('pads:start'), command: call('pads:command'), stop: call('pads:stop'), onEvent: on('pads:event') },
     app: { version: call('app:version') },
     shellMode: { state: call('shellMode:state'), setEnabled: call('shellMode:setEnabled'), status: call('shellMode:status'), power: call('shellMode:power'), onUpdate: on('shellMode:update'), onMenu: on('shellMode:menu') },
+    winUpdate: { status: call('winUpdate:status'), install: call('winUpdate:install') },
     shortcut: { create: call('shortcut:create'), exists: call('shortcut:exists'), remove: call('shortcut:remove'), pending: call('shortcut:pending'), onPlay: on('shortcut:play') },
     player: { resetCore: call('player:resetCore'), onCrash: on('player:crashed') },
     account: {

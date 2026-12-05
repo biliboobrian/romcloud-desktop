@@ -234,6 +234,9 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
             crate::shell_mode::power(&str_arg(a, 0))?;
             Value::Null
         }
+        // Mise à jour de Windows, depuis les paramètres du mode console (voir win_update.rs).
+        "winUpdate:status" => crate::win_update::status(arg(a, 0).as_bool().unwrap_or(true)).await?,
+        "winUpdate:install" => crate::win_update::install().await?,
         "app:version" => json!(account::version()),
         "shortcut:create" => shortcuts::create(&arg(a, 0)).await?,
         "shortcut:pending" => shortcuts::take_pending(),

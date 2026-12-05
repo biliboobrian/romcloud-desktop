@@ -37,6 +37,7 @@ mod storage;
 mod title_bar;
 mod updater;
 mod vita3k;
+mod win_update;
 
 use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
