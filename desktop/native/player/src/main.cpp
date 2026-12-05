@@ -12,7 +12,8 @@
 //                   [--netplay-game <jeu (JSON)>] [--device-id <identifiant>] [--device-name <nom>]
 //                   [--netplay-link <gb|gba|psp> [--netplay-packets] [--netplay-multi]] [--linked <nom>]
 //                   [--netplay-port <port d'écoute de l'hôte>] [--netplay-delay <images de délai demandées>]
-//                   [--option <clé>=<valeur>]…
+//                   [--option <clé>=<valeur>]… [--game-pads <profil de manettes du jeu>]
+//                   [--autosave <secondes de jeu entre deux sauvegardes automatiques, 0 : aucune>]
 //   romcloud-player --pad-service --options <fichier> --keys-file <fichier> [--buttons <…>] [--pad-style <…>] [--lang fr|en]
 //
 // --pad-service : sans fenêtre, manettes du moteur pour la fiche d'un jeu de l'application (padservice.h).
@@ -39,8 +40,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <atomic>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "audio.h"
@@ -78,6 +81,8 @@ struct Args {
   std::string padStyle;  // manette de la console dessinée dans la configuration (--pad-style)
   std::string padImages;  // illustrations des manettes (PNG), dossier (--pad-images)
   std::string historyDir, historyDevice;  // historique des états du jeu, nom du PC
+  std::string gamePads;  // profil de manettes propre au jeu (--game-pads), sinon celui du système
+  std::string autosave;  // secondes de jeu entre deux sauvegardes automatiques (--autosave)
   std::string stateFile;  // état de l'historique chargé au lancement
   std::string disk;  // disque inséré au démarrage (jeu en plusieurs disques), 0 pour le premier
   bool windowed = false;
@@ -124,6 +129,7 @@ Args parseArgs(int argc, char** argv) {
       {"--netplay-port", &a.netplayPort}, {"--netplay-delay", &a.netplayDelay},
       {"--history-dir", &a.historyDir}, {"--history-device", &a.historyDevice}, {"--state-file", &a.stateFile},
       {"--disk", &a.disk},       {"--options-catalog", &a.optionsCatalog},
+      {"--game-pads", &a.gamePads}, {"--autosave", &a.autosave},
   };
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -176,6 +182,10 @@ class Player {
   void loadSram();
   void saveSram();
   bool saveState();
+  /** Sauvegarde automatique dans l'historique (sans toucher à l'état de reprise). */
+  void autoSave();
+  /** Compte le temps de jeu ; sauvegarde automatique toutes les --autosave secondes. */
+  void tickAutoSave(double now);
   bool loadState();
   bool loadStateFile(const std::string& path);
   /** « Charger l'état » : historique des états (sinon l'état unique du jeu). */
@@ -285,6 +295,14 @@ class Player {
   double nextFrame_ = 0;
   int runAhead_ = 0;  // images d'avance (run-ahead), mémorisé pour le système
   std::vector<uint8_t> runAheadState_;
+  // Sauvegarde automatique : temps de jeu (menu fermé) depuis la dernière, en secondes.
+  double played_ = 0, lastPlayTick_ = 0;
+  // Écriture de la sauvegarde automatique sur le disque, à part du jeu (pas de saccade).
+  std::thread autosaveThread_;
+  std::atomic<bool> autosaveDone_{true};
+  void joinAutoSave() {
+    if (autosaveThread_.joinable()) autosaveThread_.join();
+  }
 };
 
 /**
@@ -361,6 +379,7 @@ void Player::saveSram() {
 }
 
 bool Player::saveState() {
+  joinAutoSave();
   size_t size = g.api.serialize_size();
   if (!size) return false;
   std::vector<uint8_t> buffer(size);
@@ -370,6 +389,40 @@ bool Player::saveState() {
   if (history_.enabled() && !history_.add(buffer, frame, currentDisk())) logf("Historique des états : ajout impossible");
   if (frame) SDL_DestroySurface(frame);
   return true;
+}
+
+void Player::autoSave() {
+  size_t size = g.api.serialize_size();
+  if (!size || !history_.enabled()) return;
+  // Précédente encore en cours d'écriture (disque lent) : celle-ci attend la prochaine fois.
+  if (!autosaveDone_) return;
+  joinAutoSave();
+  // Copie de l'état et image du jeu ici (cœur et OpenGL) ; fichiers, miniature et ménage de
+  // l'historique écrits sur un autre fil : le jeu continue sans attendre le disque.
+  std::vector<uint8_t> buffer(size);
+  if (!g.api.serialize(buffer.data(), size)) return;
+  SDL_Surface* frame = video_.captureFrame();
+  const int disk = currentDisk();
+  autosaveDone_ = false;
+  autosaveThread_ = std::thread([this, buffer = std::move(buffer), frame, disk]() {
+    const bool ok = history_.add(buffer, frame, disk, true);
+    if (frame) SDL_DestroySurface(frame);
+    logf("Sauvegarde automatique : %s", ok ? "faite" : "impossible");
+    autosaveDone_ = true;
+  });
+  toast(menu_.tr("autosaved"));
+}
+
+void Player::tickAutoSave(double now) {
+  const double every = atof(args_.autosave.c_str());
+  if (every <= 0) return;
+  // Pause, fenêtre figée : au plus un quart de seconde compté d'un coup.
+  if (lastPlayTick_ > 0) played_ += std::min(now - lastPlayTick_, 0.25);
+  lastPlayTick_ = now;
+  // Jeu à plusieurs en réseau : pas de sauvegarde (elle ralentirait les deux joueurs).
+  if (played_ < every || netplay_.enabled()) return;
+  played_ = 0;
+  autoSave();
 }
 
 bool Player::loadState() { return loadStateFile(statePath()); }
@@ -392,6 +445,7 @@ void Player::openStates() {
     std::string row = formatStateDate(entry.createdAt, args_.lang) + "   " + (entry.online ? entry.device : menu_.tr("this_pc"));
     if (entry.disk >= 0 && currentDisk() >= 0) row += "   " + menu_.tr("disk") + " " + std::to_string(entry.disk + 1);
     if (entry.pinned) row += " (" + menu_.tr("pinned") + ")";
+    if (entry.autoSave) row += " (" + menu_.tr("auto_state") + ")";
     rows.push_back(row);
   }
   menu_.openStates(std::move(rows));
@@ -863,6 +917,7 @@ int Player::run() {
   g.systemDir = compatiblePath(g.systemDir);
   g.saveDir = compatiblePath(args_.saveDir);
   g.options.load(args_.options);
+  if (!args_.gamePads.empty()) g.options.usePadFile(args_.gamePads);  // profil de manettes du jeu
   for (const auto& assignment : args_.optionDefaults) g.options.setGameDefault(assignment);
   for (const auto& assignment : args_.optionsForced) g.options.setForced(assignment);
 
@@ -1004,12 +1059,14 @@ int Player::run() {
       break;
     }
     if (menu_.isOpen()) {
+      lastPlayTick_ = 0;  // temps passé dans le menu : pas du jeu
       present();
       if (!video_.swapInterval()) SDL_Delay(16);
       continue;
     }
     double fps = g.av.timing.fps > 0 ? g.av.timing.fps : 60.0;
     double now = (double)SDL_GetPerformanceCounter() / freq;
+    tickAutoSave(now);
     // Écran au rythme du jeu : synchro verticale, une image du jeu par rafraîchissement (ou par 2…),
     // affichée régulièrement et sans déchirure ; le son suit, légèrement accéléré ou ralenti.
     // Écran plus rapide que le jeu sans en être un multiple (60 images/s sur 144 Hz, jeu PAL sur
@@ -1121,6 +1178,7 @@ void Player::startNetplay() {
 
 /** Ordre de LibretroDroid : contexte du cœur, jeu, cœur, puis fenêtre. */
 void Player::shutdown() {
+  joinAutoSave();
   netplay_.stop();
   g.netplay = nullptr;
   stopVolumeKeys();
@@ -1143,7 +1201,7 @@ int main(int argc, char** argv) {
     if (strcmp(argv[i], "--pad-service") != 0) continue;
     const Args a = parseArgs(argc, argv);
     if (!SDL_Init(SDL_INIT_GAMEPAD)) return 1;
-    int code = runPadService({a.options, a.keysFile, a.buttons, a.lang, a.padStyle});
+    int code = runPadService({a.options, a.keysFile, a.buttons, a.lang, a.padStyle, a.gamePads});
     SDL_Quit();
     return code;
   }

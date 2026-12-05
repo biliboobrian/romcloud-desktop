@@ -91,6 +91,8 @@ static const struct {
     {"textures_hint", "Texte, interface et logos lissés (xBRZ, HQ4x, MMPX…)", "Smoother text, HUD and logos (xBRZ, HQ4x, MMPX…)"},
     {"renderer_hint", "Pas avec ce rendu : A pour choisir le rendu (GLideN64…)", "Not with this renderer: A to pick the renderer (GLideN64…)"},
     {"state_saved", "État sauvegardé", "State saved"},
+    {"autosaved", "Sauvegarde automatique", "Auto-saved"},
+    {"auto_state", "auto", "auto"},
     {"state_loaded", "État chargé", "State loaded"},
     {"state_error", "Impossible de sauvegarder ou de charger l'état", "The state could not be saved or loaded"},
     {"no_state", "Aucun état sauvegardé pour ce jeu", "No saved state for this game"},

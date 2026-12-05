@@ -353,6 +353,7 @@ mod imp {
         let mut fired = false;
         let mut guide_since: Option<Instant> = None;
         let mut known_windows: Option<Vec<isize>> = None;
+        let mut away_since: Option<Instant> = None;
         // Mise en veille après une inactivité : dernière action à la manette, réglage relu toutes les 10 s.
         let mut last_pad = Instant::now();
         let mut last_awake = Instant::now() - Duration::from_secs(60);
@@ -451,6 +452,20 @@ mod imp {
                         crate::events::emit("console:padBattery", json!({ "name": r.name, "level": level }));
                     }
                     r.warned = level;
+                }
+            }
+            // Mode console, jeu au premier plan depuis 5 s : interface de RomCloud mise en pause
+            // complète (WebView2 suspendu) ; réveillée dès que RomCloud revient devant.
+            if super::webview_suspended() {
+                if foreground_is_ours() || crate::launcher::games_running() == 0 {
+                    super::set_webview_suspended(false);
+                }
+            } else if tick % 20 == 15 {
+                let away = crate::shell_mode::active() && crate::launcher::games_running() > 0 && !foreground_is_ours();
+                if !away {
+                    away_since = None;
+                } else if away_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5) {
+                    super::set_webview_suspended(true);
                 }
             }
             // Mode console : fenêtres apparues pendant que RomCloud est affiché (toutes les 2 s).
@@ -613,6 +628,7 @@ pub fn start() {
 /// l'interface affiche « Revenir au jeu » / « Quitter le jeu ».
 pub fn open_game_menu() {
     let Some((id, title, pid)) = imp::foreground() else { return };
+    set_webview_suspended(false);
     *GAME_WINDOW.lock().unwrap() = Some((id, pid));
     crate::events::emit("console:gameMenu", json!({ "title": title, "exe": imp::exe_name(pid) }));
     imp::bring_romcloud();
@@ -725,6 +741,7 @@ pub fn restore_performance() {
 }
 
 fn games_stopped_now() {
+    set_webview_suspended(false);
     #[cfg(windows)]
     {
         imp::set_priority(None, "normal");
@@ -747,6 +764,46 @@ fn webview_memory(low: bool) {
             }
         }
     });
+}
+
+static WEBVIEW_SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Vrai si l'interface est en pause complète (jeu au premier plan).
+pub fn webview_suspended() -> bool {
+    WEBVIEW_SUSPENDED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/**
+ * Interface de RomCloud en pause complète ([suspend] : page cachée puis WebView2 suspendu, plus aucun
+ * calcul ni minuterie) ou réveillée (reprise, page de nouveau affichée). Sans effet si rien ne change.
+ */
+pub fn set_webview_suspended(suspend: bool) {
+    if WEBVIEW_SUSPENDED.swap(suspend, std::sync::atomic::Ordering::SeqCst) == suspend {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let Some(window) = crate::events::handle().and_then(|h| tauri::Manager::get_webview_window(h, "main")) else { return };
+        let _ = window.with_webview(move |webview| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+            use windows::core::Interface;
+            let controller = webview.controller();
+            let core = controller.CoreWebView2().ok().and_then(|c| c.cast::<ICoreWebView2_3>().ok());
+            if suspend {
+                // Suspension possible seulement page cachée.
+                let _ = controller.SetIsVisible(false);
+                if let Some(core) = core {
+                    let handler = webview2_com::TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    let _ = core.TrySuspend(&handler);
+                }
+            } else {
+                if let Some(core) = core {
+                    let _ = core.Resume();
+                }
+                let _ = controller.SetIsVisible(true);
+            }
+        });
+    }
 }
 
 /// powercfg sans fenêtre : sa sortie.

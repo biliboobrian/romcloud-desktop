@@ -285,15 +285,54 @@ fn options_file(system_id: &str) -> PathBuf {
     root().join("options").join(format!("{}.cfg", safe(system_id)))
 }
 
+/// Profil de manettes propre à un jeu (fiche du jeu) : réglages « romcloud_pad_… » à la place de ceux du système.
+pub fn game_pads_file(system_id: &str, file: &str) -> PathBuf {
+    root().join("options").join("games").join(safe(system_id)).join(format!("{}.cfg", safe(&paths::stem(file))))
+}
+
+/// Vrai si le jeu a son propre profil de manettes.
+pub fn game_pads(system_id: &str, file: &str) -> bool {
+    !file.is_empty() && game_pads_file(system_id, file).exists()
+}
+
+/**
+ * Profil de manettes du jeu créé ([on] : configuration du système recopiée, modifiable ensuite pour ce
+ * jeu seul) ou supprimé (le jeu reprend celle du système). Vrai si le jeu a son profil.
+ */
+pub fn set_game_pads(system_id: &str, file: &str, on: bool) -> Result<bool> {
+    let path = game_pads_file(system_id, file);
+    if !on {
+        let _ = std::fs::remove_file(&path);
+        return Ok(false);
+    }
+    if !path.exists() {
+        let system = std::fs::read_to_string(options_file(system_id)).unwrap_or_default();
+        let pads: String = system.lines().filter(|l| l.trim_start().starts_with("romcloud_pad_")).map(|l| format!("{l}\n")).collect();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, pads)?;
+    }
+    Ok(true)
+}
+
+/// Secondes de jeu entre deux sauvegardes automatiques (les 3 dernières gardées dans l'historique).
+const AUTOSAVE_SECONDS: u32 = 300;
+
 /**
  * Arguments du moteur sans fenêtre pour les manettes du système (fiche du jeu, pads.rs) : mêmes
  * fichiers que le jeu (options du système, touches du clavier et joueurs) et boutons de sa console.
  */
-pub fn pad_service_args(system: &Value, core: &str) -> Vec<String> {
+pub fn pad_service_args(system: &Value, core: &str, game_file: &str) -> Vec<String> {
     let system_key = if s(system, "shortname").is_empty() { s(system, "id") } else { s(system, "shortname") };
     let language = settings::language();
     let _ = std::fs::create_dir_all(root().join("options"));
-    vec![
+    let game_pads = if game_pads(s(system, "id"), game_file) {
+        vec!["--game-pads".to_string(), game_pads_file(s(system, "id"), game_file).to_string_lossy().into_owned()]
+    } else {
+        Vec::new()
+    };
+    let mut args = vec![
         "--pad-service".into(),
         "--options".into(),
         options_file(s(system, "id")).to_string_lossy().into_owned(),
@@ -305,7 +344,9 @@ pub fn pad_service_args(system: &Value, core: &str) -> Vec<String> {
         keyboard::console_pad(system_key, core).to_string(),
         "--lang".into(),
         language,
-    ]
+    ];
+    args.extend(game_pads);
+    args
 }
 
 /// Réinitialise un cœur après un plantage : DLL supprimée, options du cœur du système effacées.
@@ -343,15 +384,25 @@ pub async fn launch(system: &Value, game: &Value, file: &str, core: &str, resume
     if !available() {
         return Err(AppError::new("errors.playerMissing", json!({ "path": player_path().to_string_lossy() })));
     }
-    let dll = ensure_core(core).await?;
-    ensure_system_files(system, core).await;
-    let rom = {
-        let (core, file) = (core.to_string(), file.to_string());
-        tokio::task::spawn_blocking(move || prepare_rom(&core, &file)).await.map_err(|e| AppError::msg(e.to_string()))??
-    };
-    let save_files: account::SaveFiles = vec![("state", state_path(core, file)), ("sram", sram_path(core, &rom))];
     let game_id = game.get("id").cloned().unwrap_or(Value::Null);
-    let downloaded = account::download_newer(&game_id, core, &save_files).await;
+    let history = history_dir(core, file);
+    // En même temps : cœur (téléchargé si besoin), fichiers du système, ROM préparée puis sauvegardes
+    // en ligne plus récentes, et états des autres appareils (10 s au plus : ils ne servent qu'au menu).
+    let rom_and_saves = async {
+        let rom = {
+            let (core, file) = (core.to_string(), file.to_string());
+            tokio::task::spawn_blocking(move || prepare_rom(&core, &file)).await.map_err(|e| AppError::msg(e.to_string()))??
+        };
+        let save_files: account::SaveFiles = vec![("state", state_path(core, file)), ("sram", sram_path(core, &rom))];
+        let downloaded = account::download_newer(&game_id, core, &save_files).await;
+        Ok::<_, AppError>((rom, save_files, downloaded))
+    };
+    let prefetch = async {
+        let _ = tokio::time::timeout(Duration::from_secs(10), states::prefetch(&game_id, core, &history)).await;
+    };
+    let (dll, (), saves, ()) = tokio::join!(ensure_core(core), ensure_system_files(system, core), rom_and_saves, prefetch);
+    let dll = dll?;
+    let (rom, save_files, downloaded) = saves?;
     // Toute sauvegarde est dans l'historique : état de reprise téléchargé du profil (autre appareil)
     // ou d'une version précédente, ajouté s'il n'y est pas.
     let online_state = downloaded.iter().find(|s| s["kind"] == "state");
@@ -359,10 +410,7 @@ pub async fn launch(system: &Value, game: &Value, file: &str, core: &str, resume
         Some(s) => (s["device"].as_str().unwrap_or("").to_string(), s["platform"].as_str().unwrap_or("").to_string()),
         None => (account::hostname(), "windows".to_string()),
     };
-    crate::states::record_quick(&history_dir(core, file), &state_path(core, file), core, &device, &platform);
-    // Historique des états : ceux des autres appareils du profil, proposés par le menu du moteur.
-    let history = history_dir(core, file);
-    states::prefetch(&game_id, core, &history).await;
+    crate::states::record_quick(&history, &state_path(core, file), core, &device, &platform);
     // Liaison entre consoles avec un autre cœur que l'émulateur choisi : sauvegarde de celui-ci
     // reprise si elle est plus récente, recopiée pour lui en quittant.
     let linked_sram = save_core.filter(|other| *other != core).map(|other| {
@@ -403,6 +451,11 @@ pub async fn launch(system: &Value, game: &Value, file: &str, core: &str, resume
     args.extend(["--options-catalog".to_string(), text(catalog.clone())]);
     args.extend(["--history-dir".to_string(), text(history.clone()), "--history-device".to_string(), account::hostname()]);
     args.extend(["--pad-images".to_string(), text(pad_images_dir())]);
+    // Profil de manettes du jeu s'il en a un ; sauvegarde automatique toutes les 5 min de jeu.
+    if game_pads(s(system, "id"), file) {
+        args.extend(["--game-pads".to_string(), text(game_pads_file(s(system, "id"), file))]);
+    }
+    args.extend(["--autosave".to_string(), AUTOSAVE_SECONDS.to_string()]);
     // Jeu à plusieurs en réseau local (netplay.rs) : partie proposée ou rejointe ; état choisi.
     args.extend(extra);
     std::fs::create_dir_all(&base)?;

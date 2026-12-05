@@ -995,6 +995,7 @@
 
   async function loadSystems() {
     S.systemsLoading = true;
+    const before = JSON.stringify([S.systems, S.systemsOffline, S.systemsError]);
     try {
       const r = await call(rc.api.systems);
       S.systems = r.data;
@@ -1005,7 +1006,8 @@
       S.systemsError = err.message;
     }
     S.systemsLoading = false;
-    if (rootScreen()) renderRoot();
+    // Même liste que celle affichée (gardée sur le PC) : rien à redessiner.
+    if (rootScreen() && JSON.stringify([S.systems, S.systemsOffline, S.systemsError]) !== before) renderRoot();
   }
 
   async function refreshLocalSystems() {
@@ -1100,6 +1102,18 @@
     renderHomeBody();
   }
 
+  /**
+   * Accueil redessiné une seule fois quand plusieurs listes arrivent coup sur coup (jeux du PC,
+   * favoris, parties à reprendre, temps de jeu).
+   */
+  let homeRenderTimer = 0;
+  function scheduleHomeRender() {
+    clearTimeout(homeRenderTimer);
+    homeRenderTimer = setTimeout(() => {
+      if (S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
+    }, 120);
+  }
+
   /** Rangées de l'accueil, tous systèmes confondus (logo du système sur les cartes). */
   function homeRows() {
     const ids = localIds();
@@ -1126,11 +1140,17 @@
     document.body.classList.remove('immersive');
     if (rootPlaceholder(main)) return;
     const rows = homeRows();
+    if (!rows.length && !S.homeReady) {
+      main.innerHTML = '';
+      return;
+    }
     if (!rows.length) {
       main.innerHTML = `<div class="centered"><p>${esc(t('home.empty'))}</p><button class="btn primary" data-nav="systems">${esc(t('home.browse'))}</button></div>`;
       return;
     }
     const ids = localIds();
+    const card = (g) => cardHtml(g, ids, { badge: true });
+    const keep = [S.focusedGameId, pendingCardId()];
     // Systèmes rangés par constructeur, comme l'écran Systèmes.
     const makers = [...Object.keys(MAKERS), 'other'];
     const systems = [...visibleSystems()].sort((a, b) => makers.indexOf(makerOf(a)) - makers.indexOf(makerOf(b)));
@@ -1142,7 +1162,7 @@
       <div class="backdrop" id="backdropBg"></div>
       <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
       ${rows.map((r) => `<section class="row ${r.cls}"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
-        <div class="row-track">${r.games.map((g) => cardHtml(g, ids, { badge: true })).join('')}</div></section>`).join('')}
+        <div class="row-track">${r.games.slice(0, chunkCount(r.games, keep)).map(card).join('')}</div></section>`).join('')}
       ${systems.length ? `<section class="row systems-row"><h3>${esc(t('nav.systems'))} <span class="count">· ${systems.length}</span></h3>
         <div class="row-track">${systems.map(systemCardHtml).join('')}</div></section>` : ''}
     </div>`;
@@ -1154,7 +1174,9 @@
     }
     bindCarouselMouse(main);
     renderHero();
-    bindHeroCards(main, homeGames());
+    const games = homeGames();
+    bindHeroCards(main, games);
+    bindRowChunks(main, rows, card, (box) => bindHeroCards(box, games));
     focusShownCard();
   }
 
@@ -1216,7 +1238,7 @@
     const sig = (set) => [...set].sort((a, b) => a - b).join(',');
     const changed = sig(ids) !== sig(S.homeResumable);
     S.homeResumable = ids;
-    if (changed && S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
+    if (changed) scheduleHomeRender();
   }
 
   // ---------------------------------------------------------------------------
@@ -1313,7 +1335,7 @@
     const sig = (list) => JSON.stringify(list.map((g) => [g.id, g.updatedAt, g.hasBoxart, g.title]));
     const same = sig(games) === sig(S.favorites);
     S.favorites = games;
-    if (!same && S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
+    if (!same) scheduleHomeRender();
   }
 
   /** Ajoute le jeu aux favoris, ou l'en retire (fiche du jeu). */
@@ -1338,7 +1360,8 @@
       const same = sig(games) === sig(S.localGames);
       S.localGames = games;
       if (!same) refreshHomeResumable();
-      if (!same && S.route.name === 'home' && !S.search.query.trim()) renderHomeBody();
+      if (!same || !S.homeReady) scheduleHomeRender();
+      S.homeReady = true;
     };
     await show();
     if (await call(rc.library.refreshDownloaded).catch(() => false)) await show();
@@ -1381,16 +1404,20 @@
       return;
     }
     document.body.classList.toggle('immersive', !s.offline);
+    const card = (g) => cardHtml(g, s.downloaded, { badge: true });
+    const keep = [S.focusedGameId, pendingCardId()];
     main.innerHTML = `<div class="carousel home">
       <div class="backdrop" id="backdropBg"></div>
       <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
       ${rows.map((r) => `<section class="row ${r.cls}"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
-        <div class="row-track">${r.games.map((g) => cardHtml(g, s.downloaded, { badge: true })).join('')}</div></section>`).join('')}
+        <div class="row-track">${r.games.slice(0, chunkCount(r.games, keep)).map(card).join('')}</div></section>`).join('')}
     </div>`;
     main.scrollTop = 0;
     bindCarouselMouse(main);
     renderHero();
-    bindHeroCards(main, searchGames());
+    const games = searchGames();
+    bindHeroCards(main, games);
+    bindRowChunks(main, rows, card, (box) => bindHeroCards(box, games));
     focusShownCard();
   }
 
@@ -1509,9 +1536,26 @@
     loadGames();
   }
 
+  /** Empreinte d'une liste de jeux affichée (jeux, fiches, téléchargés, parties à reprendre, jeu à plusieurs, hors ligne). */
+  const gamesSig = () => `${S.games.offline}|${S.games.downloaded.size}|${S.games.resumable.size}|${JSON.stringify(S.netplayAllowed[S.games.systemId] ?? null)}|${S.games.list.map((g) => `${g.id}.${g.updatedAt || ''}`).join(',')}`;
+
   async function loadGames() {
     const systemId = S.games.systemId;
     S.games.loading = true;
+    // Liste gardée sur le PC affichée tout de suite (grandes bibliothèques), puis celle du serveur.
+    let shownSig = null;
+    if (!S.games.list.length) {
+      const cached = await call(rc.api.cachedGames, systemId).catch(() => null);
+      if (cached?.data?.length && S.games.systemId === systemId && !S.games.list.length) {
+        const ids = await call(rc.library.downloaded, S.systems, cached.data).catch(() => []);
+        Object.assign(S.games, { list: cached.data, offline: false, downloaded: new Set(ids) });
+        await refreshResumable();
+        if (S.route.name === 'games' && S.route.systemId === systemId) {
+          renderGames();
+          shownSig = gamesSig();
+        }
+      }
+    }
     try {
       const r = await call(rc.api.games, systemId);
       const ids = await call(rc.library.downloaded, S.systems, r.data);
@@ -1523,6 +1567,8 @@
     }
     S.games.loading = false;
     if (S.route.name !== 'games' || S.route.systemId !== systemId) return;
+    // Liste du serveur identique à celle déjà affichée : rien à redessiner.
+    if (shownSig && !S.games.error && gamesSig() === shownSig) return;
     // Barre du haut aussi : bouton « Filtres » et nombre de jeux dépendent de la liste chargée.
     const typing = document.activeElement?.id === 'gameSearch';
     renderGames();
@@ -1550,6 +1596,8 @@
     return S.games.list.filter((g) => {
       if (!fitsLobby(g)) return false; // lobby : jeux à assez de joueurs pour ses membres
       if (q && !g.title.toLowerCase().includes(q) && !g.fileName.toLowerCase().includes(q)) return false;
+      // Nombre de joueurs choisi (solo, 2 et +, 4 et +, coopératif).
+      if (S.games.players && !window.RomCloudCriteria.matches(g, { players: S.games.players })) return false;
       if (S.games.offline) return S.games.downloaded.has(g.id); // hors ligne : jeux du PC seulement
       return true;
     });
@@ -1595,6 +1643,24 @@
   // Recherche avancée (genre, décennie, joueurs, région, note, éditeur)
   // ---------------------------------------------------------------------------
 
+  const PLAYER_FILTERS = ['solo', 'multi', 'four', 'coop'];
+
+  /** Bouton du filtre par nombre de joueurs (barre du haut d'un système). */
+  function playersFilterBtn() {
+    const v = S.games.players;
+    return `<button class="btn ghost players-filter${v ? ' on' : ''}" id="playersFilterBtn" title="${esc(t('criteria.players'))}">${icon('group', 18)}<span>${esc(v ? t(`criteria.players.${v}`) : t('filter.allPlayers'))}</span></button>`;
+  }
+
+  function openPlayersFilter() {
+    const options = [{ value: '', label: t('filter.allPlayers'), current: !S.games.players }]
+      .concat(PLAYER_FILTERS.map((v) => ({ value: v, label: t(`criteria.players.${v}`), current: S.games.players === v })));
+    choiceModal(t('criteria.players'), options, (v) => {
+      S.games.players = v;
+      renderGames();
+      $('#playersFilterBtn')?.focus();
+    });
+  }
+
   function renderGames() {
     const system = systemById(S.route.systemId);
     setTopbar({
@@ -1603,7 +1669,7 @@
       center: `<div class="games-toolbar">
         <input type="search" class="search-box${S.games.query ? '' : ' hidden'}" id="gameSearch" placeholder="${esc(t('games.search'))}" value="${esc(S.games.query)}" style="width:240px">
       </div>`,
-      right: `${multiplayerBtn()}<button class="icon-btn" id="setupBtn" title="${esc(t('setup.button'))}">${icon('pad')}</button>
+      right: `${playersFilterBtn()}${multiplayerBtn()}<button class="icon-btn" id="setupBtn" title="${esc(t('setup.button'))}">${icon('pad')}</button>
         <button class="icon-btn" id="refreshBtn" title="${esc(t('app.refresh'))}">${icon('refresh')}</button>${settingsBtn()}`,
     });
     // Recherche dans le système : champ caché, affiché par la loupe ; vide, il se cache en le quittant
@@ -1622,6 +1688,7 @@
     $('#refreshBtn').onclick = loadGames;
     $('#setupBtn').onclick = () => openSystemSetup(S.route.systemId);
     $('#netplayBtn')?.addEventListener('click', showMultiplayer);
+    $('#playersFilterBtn').onclick = openPlayersFilter;
     renderGamesBody();
   }
 
@@ -1637,7 +1704,7 @@
     document.body.classList.add('home-screen', 'systems-screen');
     homeGradient(systemById(S.route.systemId)?.color);
     if (!games.length) {
-      const text = S.games.loading ? t('app.loading') : S.games.error || t('games.none');
+      const text = S.games.loading ? t('app.loading') : S.games.error || t(S.games.players && S.games.list.length ? 'filter.none' : 'games.none');
       main.innerHTML = `<div class="centered"><p>${esc(text)}</p></div>`;
       return;
     }
@@ -2705,7 +2772,7 @@
         <div class="state-thumb">${icon('pad', 32)}<span class="state-download">${icon('cloud', 28)}</span></div>
         <div class="state-info">
           <strong>${esc(dateText(st.createdAt))}</strong>
-          <span class="muted">${esc(st.local ? t('states.thisPc') : st.device || t('states.otherDevice'))}${st.online ? ` · ${icon('cloud', 14)} ${esc(t('states.online'))}` : ''}${st.pinned ? ` · ${esc(t('states.pinned'))}` : ''}${st.disk != null ? ` · ${esc(t('states.disc', { n: st.disk + 1 }))}` : ''}</span>
+          <span class="muted">${esc(st.local ? t('states.thisPc') : st.device || t('states.otherDevice'))}${st.online ? ` · ${icon('cloud', 14)} ${esc(t('states.online'))}` : ''}${st.pinned ? ` · ${esc(t('states.pinned'))}` : ''}${st.auto ? ` · ${esc(t('states.auto'))}` : ''}${st.disk != null ? ` · ${esc(t('states.disc', { n: st.disk + 1 }))}` : ''}</span>
           ${(history.cores || []).length > 1 ? `<span class="muted small">${esc(t('states.core', { core: st.core }))}</span>` : ''}
           <span class="state-status muted small"></span>
           <div class="line">
@@ -3183,8 +3250,8 @@
       });
     }
     // Émulateur à configurer : la popup « Émulateur et manettes » du système.
-    $('#configureBtn')?.addEventListener('click', () => openSystemSetup(system.id));
-    $('#setupBtnDetail')?.addEventListener('click', () => openSystemSetup(system.id));
+    $('#configureBtn')?.addEventListener('click', () => openSystemSetup(system.id, game));
+    $('#setupBtnDetail')?.addEventListener('click', () => openSystemSetup(system.id, game));
     $('#statesBtn')?.addEventListener('click', () => showStates(system, game));
     for (const btn of $$('[data-shot]')) btn.addEventListener('click', () => showScreenshot(shots, Number(btn.dataset.shot)));
     $('#lobbyCreateGameBtn')?.addEventListener('click', () => createLobby(game));
@@ -3379,12 +3446,13 @@
 
   let setup = null; // { system, emu, emulators, pick, tab, command, models, values }
 
-  async function openSystemSetup(systemId) {
+  async function openSystemSetup(systemId, game = null) {
     const system = systemById(systemId);
     if (!system) return;
     try {
       const [emu, emulators] = await Promise.all([call(rc.launcher.options, system), call(rc.emulators.list)]);
-      setup = { system, emu, emulators, pick: emu.selected, tab: null, command: emu.command || '', models: {}, values: {} };
+      // [game] : ouverte depuis la fiche d'un jeu (manettes : profil propre à ce jeu possible).
+      setup = { system, game, emu, emulators, pick: emu.selected, tab: null, command: emu.command || '', models: {}, values: {} };
     } catch (err) {
       toast(err.message, { type: 'error' });
       return;
@@ -3551,7 +3619,7 @@
     $('[data-setup-download]', root)?.addEventListener('click', (e) => downloadEmulator(catalog, e.currentTarget));
     $('[data-setup-reset]', root)?.addEventListener('click', () => confirmResetCore(system.id, opt.core));
     if (catalog) bindEmulatorBlock(root, catalog, refreshSetup);
-    if (builtinPads) startPads(system, opt.core);
+    if (builtinPads) startPads(system, opt.core, setup.game);
     else stopPads();
     $('[data-setup-confirm]', root).onclick = async () => {
       try {
@@ -3838,12 +3906,22 @@
     return (PAD_BUTTON_NAMES[family] || PAD_BUTTON_NAMES.xbox)[element] || element;
   }
 
-  /** Service des manettes pour le système du jeu (relancé seulement si le système ou le cœur change). */
-  function startPads(system, core) {
-    const key = `${system.id}|${core}`;
+  /**
+   * Service des manettes pour le système du jeu (relancé seulement si le système, le cœur ou le jeu
+   * change) ; [game] : profil de manettes propre à ce jeu proposé.
+   */
+  function startPads(system, core, game = null, { playersOnly = false } = {}) {
+    const key = `${system.id}|${core}|${game?.fileName || ''}|${playersOnly}`;
     if (S.pads.key !== key) {
-      S.pads = { key, system, steps: [], pads: [], wizard: null, order: null, shown: null, error: null };
-      call(rc.pads.start, system, core).catch((err) => {
+      S.pads = { key, system, core, game, gameProfile: false, playersOnly, steps: [], pads: [], wizard: null, order: null, shown: null, error: null };
+      if (game) {
+        call(rc.pads.gameProfile, system.id, game.fileName).then((on) => {
+          if (S.pads.key !== key) return;
+          S.pads.gameProfile = on;
+          paintPads();
+        }).catch(() => {});
+      }
+      call(rc.pads.start, system, core, game?.fileName || '').catch((err) => {
         S.pads.error = err.message;
         paintPads();
       });
@@ -3851,8 +3929,9 @@
     paintPads();
   }
 
-  function stopPads() {
-    if (!S.pads.key) return;
+  /** Arrête le service ; celui de la fenêtre des joueurs (menu rapide) seulement à sa fermeture ([force]). */
+  function stopPads(force = false) {
+    if (!S.pads.key || (S.pads.playersOnly && !force)) return;
     S.pads = { key: null };
     document.body.classList.remove('pad-capture');
     rc.pads.stop();
@@ -3873,8 +3952,23 @@
       const name = pad.name || (port === 0 ? t('pads.keyboard') : pad.saved ? t('pads.unplugged') : t('pads.none'));
       return `<div class="pad-player${tile ? '' : ' empty'}">
         <div class="pad-tile">${tile ? `<img src="${tile}" alt="">` : icon('pad', 32)}</div>
-        <strong>${esc(t('pads.player', { n: port + 1 }))}</strong><span class="muted small">${esc(name)}</span></div>`;
+        <strong>${esc(t('pads.player', { n: port + 1 }))}</strong><span class="muted small">${esc(name)}</span>
+        ${pad.name ? `<button class="btn ghost small pad-identify" data-pad-identify="${port}" title="${esc(t('pads.identifyHint'))}">${esc(t('pads.identify'))}</button>` : ''}</div>`;
     };
+    const bindIdentify = () => {
+      for (const el of $$('[data-pad-identify]', box)) el.onclick = () => call(rc.pads.command, `identify ${el.dataset.padIdentify}`).catch(() => {});
+    };
+    // Fenêtre des joueurs (menu rapide) : joueurs et leur ordre seulement.
+    if (p.playersOnly) {
+      box.innerHTML = `${p.error ? `<p class="bad">${esc(p.error)}</p>` : ''}
+        <div class="pad-players">${[0, 1, 2, 3].map(player).join('')}</div>
+        <div class="line"><button class="btn primary" id="padOrderBtn"${connected.length ? '' : ' disabled'}>${icon('group', 18)} ${esc(t('pads.order'))}</button></div>
+        <p class="muted small">${esc(t('pads.playersHint'))}</p>`;
+      $('#padOrderBtn', box).onclick = openPadOrder;
+      bindIdentify();
+      return;
+    }
+    const gameRow = p.game ? `<div class="set-card rows pad-game">${settingRow(t('pads.gameProfile', { title: p.game.title }), t('pads.gameProfileHint'), switchHtml('padGameProfile', Boolean(p.gameProfile), t('pads.gameProfile', { title: p.game.title })))}</div>` : '';
     box.innerHTML = `<h3>${esc(t('pads.title'))}</h3>
       ${p.error ? `<p class="bad">${esc(p.error)}</p>` : ''}
       <div class="pad-players">${[0, 1, 2, 3].map(player).join('')}</div>
@@ -3889,7 +3983,24 @@
         </div>
       </div>
       <div class="line"><button class="btn" id="padConfigBtn"${connected.length ? '' : ' disabled'}>${icon('pad', 18)} ${esc(t('pads.configure'))}</button></div>
-      <p class="muted small">${esc(t('pads.hint', { system: p.system.name }))}</p>`;
+      ${gameRow}
+      <p class="muted small">${esc(p.gameProfile ? t('pads.hintGame', { title: p.game.title }) : t('pads.hint', { system: p.system.name }))}</p>`;
+    bindIdentify();
+    const profile = $('#padGameProfile', box);
+    if (profile) {
+      profile.onclick = async () => {
+        try {
+          await call(rc.pads.setGameProfile, p.system.id, p.game.fileName, !p.gameProfile);
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+          return;
+        }
+        // Service relancé sur le bon profil (système ou jeu).
+        S.pads.key = null;
+        startPads(p.system, p.core, p.game);
+        $('#padGameProfile')?.focus();
+      };
+    }
     for (const el of $$('[data-pad-shown]', box)) {
       el.onclick = () => {
         p.shown = Number(el.dataset.padShown);
@@ -3930,8 +4041,36 @@
         { label: t('app.cancel'), kind: 'ghost', left: true },
         { label: t('pads.orderDone'), kind: 'primary', onClick: () => savePadOrder() },
       ],
-    }, () => (S.pads.order = null));
+    }, () => {
+      S.pads.order = null;
+      if (S.pads.playersOnly) openPlayersModal();
+    });
     paintPadModal();
+  }
+
+  /**
+   * Joueurs des manettes depuis le menu rapide (sans jeu) : quelle manette est le joueur 1, 2…,
+   * reconnaissable par sa vibration et sa lumière ; mêmes réglages que le moteur intégré.
+   */
+  function openPlayersModal() {
+    const system = S.systems.find((s) => String(s.shortname || s.id).toLowerCase() === 'snes') || S.systems[0];
+    if (!system) return toast(t('pads.noSystem'), { type: 'error' });
+    if (!S.pads.playersOnly) {
+      stopPads(true);
+      startPads(system, '', null, { playersOnly: true });
+    }
+    const root = modal({ title: t('pads.playersTitle'), body: '<div id="padsBox" class="players-box"></div>', buttons: [{ label: t('app.close'), kind: 'ghost' }] });
+    const dialog = $('.modal', root);
+    dialog.classList.add('wide');
+    const observer = new MutationObserver(() => {
+      if (dialog.isConnected) return;
+      observer.disconnect();
+      // Choix de l'ordre ouvert par-dessus : le service continue.
+      if (!$('#padOrderBody')) stopPads(true);
+    });
+    observer.observe(root, { childList: true });
+    paintPads();
+    ($('#padOrderBtn:not([disabled])', root) || $('.foot .btn', root))?.focus();
   }
 
   function savePadOrder() {
@@ -5197,6 +5336,7 @@
     ['wifi', 'wifi'],
     ['bluetooth', 'bluetooth'],
     ['screens', 'desktop'],
+    ['players', 'group'],
     ['windows', 'windows'],
     ['power', 'power'],
     ['settings', 'gear'],
@@ -5243,6 +5383,7 @@
         $('#modalRoot').innerHTML = '';
         if (id === 'windows') return openWindows();
         if (id === 'power') return openPowerMenu();
+        if (id === 'players') return openPlayersModal();
         openSettingsSection(id === 'settings' ? 'server' : id);
       };
     }
@@ -5827,22 +5968,42 @@
     S.settings = await call(rc.settings.get);
     window.I18N.setLanguage(S.settings.effectiveLanguage);
     paintTopbarTexts();
-    S.downloads = await call(rc.downloads.states);
-    S.cast = await call(rc.cast.state);
-    S.account = await call(rc.account.state).catch(() => ({ signedIn: false }));
+    // Tout ce qui est sur le PC, en même temps (systèmes : dernière liste gardée) ; l'interface
+    // s'affiche avant d'interroger le serveur.
+    const [downloads, cast, account, peers, shell, connectivity, cachedSystems] = await Promise.all([
+      call(rc.downloads.states),
+      call(rc.cast.state),
+      call(rc.account.state).catch(() => ({ signedIn: false })),
+      call(rc.netplay.peers).catch(() => []),
+      call(rc.shellMode.state).catch(() => S.shell),
+      call(rc.connectivity.state).catch(() => S.connectivity),
+      S.settings.serverUrl ? call(rc.api.cachedSystems).catch(() => null) : null,
+    ]);
+    Object.assign(S, { downloads, cast, account, peers, shell, connectivity });
+    if (cachedSystems?.data?.length) S.systems = cachedSystems.data;
     paintProfileButtons();
-    // Mode en ligne ou hors ligne : le serveur est sondé une fois à l'ouverture (hors ligne, il n'est
-    // plus interrogé jusqu'à ce que la pastille soit touchée).
-    S.connectivity = await call(S.settings.serverUrl ? rc.connectivity.check : rc.connectivity.state).catch(() => S.connectivity);
-    askUploadPending(S.connectivity.pendingSaves);
-    if (S.account.signedIn) S.playtime = await call(rc.account.playtime).catch(() => ({}));
-    S.peers = await call(rc.netplay.peers).catch(() => []);
-    S.shell = await call(rc.shellMode.state).catch(() => S.shell);
     applyConsole();
     render();
     hideSplash();
     checkUpdate();
-    if (S.settings.serverUrl) await loadSystems();
+    if (S.account.signedIn) {
+      call(rc.account.playtime).then((playtime) => {
+        S.playtime = playtime;
+        scheduleHomeRender();
+      }).catch(() => {});
+    }
+    // Mode en ligne ou hors ligne : le serveur est sondé une fois à l'ouverture (hors ligne, il n'est
+    // plus interrogé jusqu'à ce que la pastille soit touchée) ; puis les systèmes à jour.
+    if (S.settings.serverUrl) {
+      const state = await call(rc.connectivity.check).catch(() => null);
+      if (state) {
+        paintConnectivity(state);
+        askUploadPending(state.pendingSaves);
+      }
+      await loadSystems();
+    } else {
+      askUploadPending(S.connectivity.pendingSaves);
+    }
     // Ouvert par le raccourci d'un jeu sur le bureau (puis raccourcis utilisés RomCloud ouvert).
     if (rc.shortcut) {
       playFromShortcut(await call(rc.shortcut.pending).catch(() => null));

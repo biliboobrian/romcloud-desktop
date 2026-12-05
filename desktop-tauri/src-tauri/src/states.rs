@@ -187,7 +187,7 @@ pub fn merge(local: &[Value], remote: &[Value], cores: &[String]) -> Vec<Value> 
             json!({
                 "id": id, "core": m["core"], "createdAt": m["createdAt"], "device": m["device"], "platform": m["platform"], "disk": m["disk"],
                 "pinned": on.map(|s| s["pinned"].clone()).unwrap_or(m["pinned"].clone()).as_bool().unwrap_or(false),
-                "local": true, "online": on.is_some(), "canUpload": on.is_none(),
+                "local": true, "online": on.is_some(), "canUpload": on.is_none(), "auto": m["auto"].as_bool().unwrap_or(false),
             })
         })
         .collect();
@@ -345,7 +345,8 @@ pub async fn after_session(game_id: &Value, dir: &Path) {
         return;
     }
     let mut queued = false;
-    for meta in read_dir(dir).iter().filter(|m| m["uploaded"] != json!(true)) {
+    // Sauvegardes automatiques : gardées sur ce PC (envoyables à la demande depuis la fiche du jeu).
+    for meta in read_dir(dir).iter().filter(|m| m["uploaded"] != json!(true) && m["auto"] != json!(true)) {
         let id = meta["id"].as_str().unwrap_or("");
         if let Err(e) = upload(game_id, dir, id).await {
             if e.is("errors.unreachable") {

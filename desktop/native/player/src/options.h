@@ -96,9 +96,17 @@ class CoreOptions {
   void removeSetting(const std::string& key);
   /** Réglages du moteur dont la clé commence par [prefix] (clé, valeur). */
   std::vector<std::pair<std::string, std::string>> settings(const std::string& prefix) const;
+  /**
+   * Profil de manettes propre au jeu (--game-pads) : les réglages « romcloud_pad_… » sont lus et
+   * enregistrés dans [file] au lieu du fichier du système.
+   */
+  void usePadFile(const std::string& file);
 
  private:
   void save() const;
+  void savePads() const;
+  /** Réglage du profil de manettes du jeu (s'il y en a un). */
+  bool padKey(const std::string& key) const;
   /** Ajoute ou remplace une option, avec la valeur en cours ou mémorisée si elle existe encore. */
   void add(CoreOption option);
   std::vector<CoreOptionGroup> groupsByCategory() const;
@@ -113,6 +121,8 @@ class CoreOptions {
 
   std::string file_;
   std::map<std::string, std::string> saved_;
+  std::string padFile_;  // profil de manettes du jeu (vide : celui du système)
+  std::map<std::string, std::string> pads_;
   std::map<std::string, std::string> gameDefaults_;
   std::map<std::string, std::string> forced_;
   std::vector<CoreOption> options_;

@@ -142,6 +142,7 @@ void Input::setPlayerOrder(const std::vector<SDL_JoystickID>& order) {
     }
     rumbleStrong_[port] = rumbleWeak_[port] = 0;
   }
+  applyPlayerLights();
   // Une manette n'est mémorisée que pour un joueur.
   for (int port = 0; port < kPorts; port++) {
     for (int other = 0; other < kPorts; other++) {
@@ -247,6 +248,7 @@ void Input::handleEvent(const SDL_Event& event) {
     }
     pads_[port] = pad;
     logf("Manette %d : %s", port + 1, SDL_GetGamepadName(pad));
+    applyPlayerLights();
   } else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
     for (auto& pad : pads_) {
       if (pad && SDL_GetJoystickID(SDL_GetGamepadJoystick(pad)) == event.gdevice.which) {
@@ -255,6 +257,26 @@ void Input::handleEvent(const SDL_Event& event) {
       }
     }
   }
+}
+
+void Input::applyPlayerLights() const {
+  // Couleurs des joueurs des consoles PlayStation.
+  static const Uint8 kColors[kPorts][3] = {{0, 70, 255}, {255, 20, 20}, {0, 200, 40}, {255, 40, 200}};
+  for (int port = 0; port < kPorts; port++) {
+    if (!pads_[port]) continue;
+    SDL_SetGamepadPlayerIndex(pads_[port], port);
+    SDL_SetGamepadLED(pads_[port], kColors[port][0], kColors[port][1], kColors[port][2]);
+  }
+}
+
+bool Input::identify(int port) {
+  if (port < 0 || port >= kPorts || !pads_[port]) return false;
+  applyPlayerLights();
+  return SDL_RumbleGamepad(pads_[port], 0xC000, 0xC000, 450);
+}
+
+void Input::buzz(SDL_JoystickID id) {
+  if (SDL_Gamepad* pad = SDL_GetGamepadFromID(id)) SDL_RumbleGamepad(pad, 0xA000, 0xA000, 200);
 }
 
 int Input::connected() const {

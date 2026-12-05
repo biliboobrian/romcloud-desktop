@@ -23,6 +23,7 @@ bool PlayerOrder::handleEvent(const SDL_Event& e) {
         return true;
       }
       order_.push_back(id);
+      Input::buzz(id);  // la manette prise vibre : chacun sait qu'elle est comptée
       if ((int)order_.size() >= input_.connected()) finish(true);
       return true;
     }

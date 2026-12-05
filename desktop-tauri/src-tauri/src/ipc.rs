@@ -54,6 +54,8 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         "api:test" => api::test(&str_arg(a, 0), &str_arg(a, 1)).await?,
         "api:systems" => api::systems().await?,
         "api:games" => api::games(&str_arg(a, 0)).await?,
+        "api:cachedSystems" => api::cached_systems(),
+        "api:cachedGames" => api::cached_games(&str_arg(a, 0)),
         "api:search" => api::search(&str_arg(a, 0)).await?,
         "library:downloadedGames" => json!(api::downloaded_games()),
         "library:refreshDownloaded" => json!(api::refresh_downloaded().await),
@@ -213,13 +215,16 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         }
         // Manettes du moteur intégré (fiche du jeu) : service du système, commandes, arrêt.
         "pads:start" => {
-            crate::pads::start(&arg(a, 0), &str_arg(a, 1))?;
+            crate::pads::start(&arg(a, 0), &str_arg(a, 1), &str_arg(a, 2))?;
             Value::Null
         }
         "pads:command" => {
             crate::pads::command(&str_arg(a, 0))?;
             Value::Null
         }
+        // Profil de manettes propre à un jeu : (système, fichier du jeu) ; activé ou retiré.
+        "pads:gameProfile" => json!(builtin::game_pads(&str_arg(a, 0), &str_arg(a, 1))),
+        "pads:setGameProfile" => json!(builtin::set_game_pads(&str_arg(a, 0), &str_arg(a, 1), arg(a, 2).as_bool().unwrap_or(false))?),
         "pads:stop" => {
             crate::pads::stop();
             Value::Null

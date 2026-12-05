@@ -890,3 +890,10 @@ body.game-running *, body.game-running *::before, body.game-running *::after { a
 body.lite *, body.lite *::before, body.lite *::after { transition: none !important; animation: none !important; box-shadow: none !important; backdrop-filter: none !important; }
 body.lite .backdrop, body.lite .gs-bg { mask-image: none !important; -webkit-mask-image: none !important; }
 
+/* Filtre par nombre de joueurs, identification des manettes, fenêtre des joueurs */
+.players-filter { display: inline-flex; align-items: center; gap: 6px; }
+.players-filter.on { color: var(--accent); border-color: var(--accent); }
+.pad-player .pad-identify { margin-top: 6px; padding: 4px 10px; font-size: 13px; }
+.players-box .pad-players { margin-bottom: 14px; }
+.pad-game { margin: 12px 0 6px; }
+

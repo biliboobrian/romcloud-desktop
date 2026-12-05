@@ -15,8 +15,8 @@ static std::string trim(const std::string& s) {
   return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
 }
 
-void CoreOptions::load(const std::string& file) {
-  file_ = file;
+/** Lignes « clé = "valeur" » de [file] ajoutées à [out]. */
+static void readAssignments(const std::string& file, std::map<std::string, std::string>& out) {
   std::vector<uint8_t> data;
   if (file.empty() || !readFile(file, data)) return;
   std::string text(data.begin(), data.end());
@@ -26,9 +26,32 @@ void CoreOptions::load(const std::string& file) {
     if (end == std::string::npos) end = text.size();
     std::string line = text.substr(start, end - start);
     size_t eq = line.find('=');
-    if (eq != std::string::npos) saved_[trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
+    if (eq != std::string::npos) out[trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
     start = end + 1;
   }
+}
+
+void CoreOptions::load(const std::string& file) {
+  file_ = file;
+  readAssignments(file, saved_);
+}
+
+static const char* kPadPrefix = "romcloud_pad_";
+
+void CoreOptions::usePadFile(const std::string& file) {
+  padFile_ = file;
+  pads_.clear();
+  readAssignments(file, pads_);
+}
+
+bool CoreOptions::padKey(const std::string& key) const {
+  return !padFile_.empty() && key.compare(0, strlen(kPadPrefix), kPadPrefix) == 0;
+}
+
+void CoreOptions::savePads() const {
+  std::string text;
+  for (const auto& kv : pads_) text += kv.first + " = \"" + kv.second + "\"\n";
+  writeFile(padFile_, text.data(), text.size());
 }
 
 std::string CoreOption::display() const {
@@ -366,22 +389,33 @@ void CoreOptions::cycle(size_t index, int direction) {
 }
 
 std::string CoreOptions::setting(const std::string& key, const std::string& fallback) const {
-  auto it = saved_.find(key);
-  return it == saved_.end() ? fallback : it->second;
+  const auto& map = padKey(key) ? pads_ : saved_;
+  auto it = map.find(key);
+  return it == map.end() ? fallback : it->second;
 }
 
 void CoreOptions::setSetting(const std::string& key, const std::string& value) {
+  if (padKey(key)) {
+    pads_[key] = value;
+    savePads();
+    return;
+  }
   saved_[key] = value;
   save();
 }
 
 void CoreOptions::removeSetting(const std::string& key) {
+  if (padKey(key)) {
+    if (pads_.erase(key)) savePads();
+    return;
+  }
   if (saved_.erase(key)) save();
 }
 
 std::vector<std::pair<std::string, std::string>> CoreOptions::settings(const std::string& prefix) const {
   std::vector<std::pair<std::string, std::string>> result;
-  for (auto it = saved_.lower_bound(prefix); it != saved_.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+  const auto& map = padKey(prefix) ? pads_ : saved_;
+  for (auto it = map.lower_bound(prefix); it != map.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
     result.emplace_back(*it);
   }
   return result;

@@ -324,6 +324,19 @@ fn visible_games(result: Result<Value>) -> Result<Value> {
     result.map(|r| arrange_games(r, hide, by_rating))
 }
 
+/// Dernière liste des systèmes gardée sur le PC, sans appel réseau (affichée en attendant le serveur) ; null sans cache.
+pub fn cached_systems() -> Value {
+    read_json(&cache_dir().join("systems.json")).map(|data| json!({ "data": data, "offline": false, "cached": true })).unwrap_or(Value::Null)
+}
+
+/// Dernière liste des jeux du système gardée sur le PC, sans appel réseau, classée comme [games] ; null sans cache.
+pub fn cached_games(system_id: &str) -> Value {
+    match read_json(&cache_dir().join(format!("games-{}.json", safe_name(system_id)))) {
+        Some(data) => visible_games(Ok(json!({ "data": data, "offline": false, "cached": true }))).unwrap_or(Value::Null),
+        None => Value::Null,
+    }
+}
+
 pub async fn games(system_id: &str) -> Result<Value> {
     let load = load_with_cache(
         &format!("games-{}.json", safe_name(system_id)),

@@ -20,6 +20,7 @@
 //                   première manette dont on appuie sur un bouton est configurée
 //   skip | reset | cancel   étape passée, manette remise par défaut, configuration annulée
 //   order 2,0       joueurs : la manette du joueur 3 devient le joueur 1, celle du joueur 1 le joueur 2…
+//   identify 1      la manette du joueur 2 vibre (et prend la lumière de son joueur)
 //   quit
 // Sorties (JSON, une par ligne) :
 //   {"type":"steps","steps":[libellés],"art":"snes","spots":[[x,y,r]|null]}
@@ -93,6 +94,7 @@ int runPadService(const PadServiceArgs& args) {
   Menu menu(args.lang, "", "");
   auto tr = [&menu](const char* key) { return menu.tr(key); };
   g.options.load(args.options);
+  if (!args.gamePads.empty()) g.options.usePadFile(args.gamePads);  // profil de manettes du jeu
   applySavedPadMappings();  // manettes configurées pour ce système (avant leur ouverture)
   Input input;
   input.loadKeys(args.keysFile);
@@ -169,6 +171,8 @@ int runPadService(const PadServiceArgs& args) {
         else wizard->cancel();
         if (!wizard->finished()) emitWizard();
         endWizard();
+      } else if (c.rfind("identify ", 0) == 0) {
+        input.identify(atoi(c.c_str() + 9));
       } else if (c.rfind("order ", 0) == 0) {
         std::vector<SDL_JoystickID> order;
         size_t start = 6;

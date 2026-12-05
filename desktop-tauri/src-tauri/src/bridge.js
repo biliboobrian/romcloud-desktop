@@ -90,7 +90,7 @@
       status: call('lobby:status'),
       dissolve: call('lobby:dissolve'),
     },
-    api: { test: call('api:test'), systems: call('api:systems'), games: call('api:games'), search: call('api:search') },
+    api: { test: call('api:test'), systems: call('api:systems'), games: call('api:games'), cachedSystems: call('api:cachedSystems'), cachedGames: call('api:cachedGames'), search: call('api:search') },
     library: {
       downloaded: call('library:downloaded'),
       folderStatus: call('library:folderStatus'),
@@ -148,7 +148,7 @@
     dialog: { pickFile: call('dialog:pickFile'), pickFolder: call('dialog:pickFolder') },
     shell: { showItem: call('shell:showItem'), openExternal: call('shell:openExternal') },
     keyboard: { layout: call('keyboard:layout'), save: call('keyboard:save') },
-    pads: { start: call('pads:start'), command: call('pads:command'), stop: call('pads:stop'), onEvent: on('pads:event') },
+    pads: { start: call('pads:start'), command: call('pads:command'), stop: call('pads:stop'), gameProfile: call('pads:gameProfile'), setGameProfile: call('pads:setGameProfile'), onEvent: on('pads:event') },
     app: { version: call('app:version') },
     shellMode: { state: call('shellMode:state'), setEnabled: call('shellMode:setEnabled'), status: call('shellMode:status'), power: call('shellMode:power'), applyZoom: call('shellMode:applyZoom'), onUpdate: on('shellMode:update'), onMenu: on('shellMode:menu') },
     winUpdate: { status: call('winUpdate:status'), install: call('winUpdate:install') },

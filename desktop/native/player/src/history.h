@@ -20,11 +20,14 @@ struct HistoryEntry {
   bool pinned = false;
   bool online = false;  // état d'un autre appareil (sous-dossier « online »)
   int disk = -1;  // disque inséré (jeu en plusieurs disques, 0 pour le premier), -1 : inconnu
+  bool autoSave = false;  // sauvegarde automatique (toutes les 5 min de jeu), les 3 dernières gardées
 };
 
 class StateHistory {
  public:
   static constexpr int kLimit = 10;
+  /** Sauvegardes automatiques gardées (en plus des [kLimit] états faits par le joueur). */
+  static constexpr int kAutoLimit = 3;
 
   StateHistory(std::string dir, std::string core, std::string device)
       : dir_(std::move(dir)), core_(std::move(core)), device_(std::move(device)) {}
@@ -36,7 +39,7 @@ class StateHistory {
    * Ajoute un état et sa miniature ([frame] : image du jeu, peut être nulle) ; [disk] : disque inséré
    * (jeu en plusieurs disques), -1 sinon.
    */
-  bool add(const std::vector<uint8_t>& state, SDL_Surface* frame, int disk);
+  bool add(const std::vector<uint8_t>& state, SDL_Surface* frame, int disk, bool autoSave = false);
 
   /** Valeur d'une clé d'un objet JSON simple (texte, nombre ou booléen), vide si absente. */
   static std::string jsonValue(const std::string& json, const std::string& key);

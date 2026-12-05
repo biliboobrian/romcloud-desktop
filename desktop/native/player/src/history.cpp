@@ -107,6 +107,7 @@ std::vector<HistoryEntry> StateHistory::read(const std::string& dir, bool online
     entry.pinned = jsonValue(json, "pinned") == "true";
     const std::string disk = jsonValue(json, "disk");
     if (!disk.empty()) entry.disk = atoi(disk.c_str());
+    entry.autoSave = jsonValue(json, "auto") == "true";
     entry.online = online;
     entries.push_back(entry);
   } while (FindNextFileW(handle, &found));
@@ -126,7 +127,7 @@ std::vector<HistoryEntry> StateHistory::list() const {
   return entries;
 }
 
-bool StateHistory::add(const std::vector<uint8_t>& state, SDL_Surface* frame, int disk) {
+bool StateHistory::add(const std::vector<uint8_t>& state, SDL_Surface* frame, int disk, bool autoSave) {
   if (!enabled() || state.empty()) return false;
   makeDirs(dir_);
   const std::string id = newId();
@@ -141,21 +142,22 @@ bool StateHistory::add(const std::vector<uint8_t>& state, SDL_Surface* frame, in
   }
   std::string json = "{\"id\":" + jsonString(id) + ",\"core\":" + jsonString(core_) + ",\"createdAt\":" + std::to_string(nowMillis()) +
                      ",\"device\":" + jsonString(device_) + ",\"platform\":\"windows\",\"pinned\":false,\"uploaded\":false" +
-                     (disk >= 0 ? ",\"disk\":" + std::to_string(disk) : std::string()) + "}";
+                     (disk >= 0 ? ",\"disk\":" + std::to_string(disk) : std::string()) + (autoSave ? ",\"auto\":true" : "") + "}";
   bool ok = writeFile(joinPath(dir_, id + ".json"), json.data(), json.size());
   prune();
   return ok;
 }
 
 void StateHistory::prune() const {
-  int kept = 0;
+  int kept = 0, keptAuto = 0;
   std::vector<HistoryEntry> own = read(dir_, false);
   std::sort(own.begin(), own.end(), [](const HistoryEntry& a, const HistoryEntry& b) { return a.createdAt > b.createdAt; });
   std::vector<int> disks;  // disques dont l'état le plus récent est déjà gardé
   for (const auto& entry : own) {
     const bool lastOfDisk = entry.disk >= 0 && std::find(disks.begin(), disks.end(), entry.disk) == disks.end();
     if (lastOfDisk) disks.push_back(entry.disk);
-    if (entry.pinned || lastOfDisk || ++kept <= kLimit) continue;
+    // Sauvegardes automatiques : les [kAutoLimit] plus récentes, à part des états du joueur.
+    if (entry.pinned || lastOfDisk || (entry.autoSave ? ++keptAuto <= kAutoLimit : ++kept <= kLimit)) continue;
     for (const char* ext : {".state", ".png", ".json"}) removeFile(joinPath(dir_, entry.id + ext));
   }
 }

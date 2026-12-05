@@ -2,7 +2,7 @@
 // intégré) :
 //
 //   romcloud-player --pad-service --options <options du système> --keys-file <touches du clavier>
-//                   [--buttons <boutons de la console>] [--lang fr|en]
+//                   [--buttons <boutons de la console>] [--lang fr|en] [--game-pads <profil du jeu>]
 //
 // Mêmes réglages que le moteur : joueurs des manettes (players.cfg, à côté des touches du clavier)
 // et configuration des manettes du système (« romcloud_pad_<GUID> » du fichier d'options). Échange
@@ -12,7 +12,7 @@
 #include <string>
 
 struct PadServiceArgs {
-  std::string options, keysFile, buttons, lang = "fr", padStyle;
+  std::string options, keysFile, buttons, lang = "fr", padStyle, gamePads;
 };
 
 /** Tourne jusqu'à la fin de l'entrée standard (application fermée) ou la commande « quit ». */

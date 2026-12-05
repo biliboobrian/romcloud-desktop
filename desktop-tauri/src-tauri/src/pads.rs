@@ -19,13 +19,13 @@ struct Service {
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
 
 /// Démarre le service pour le système du jeu (celui en cours est arrêté).
-pub fn start(system: &Value, core: &str) -> Result<()> {
+pub fn start(system: &Value, core: &str, game_file: &str) -> Result<()> {
     stop();
     if !builtin::available() {
         return Err(AppError::new("errors.playerMissing", json!({ "path": builtin::player_path().to_string_lossy() })));
     }
     let mut command = Command::new(builtin::player_path());
-    command.args(builtin::pad_service_args(system, core)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.args(builtin::pad_service_args(system, core, game_file)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

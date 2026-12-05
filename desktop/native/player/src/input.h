@@ -54,6 +54,19 @@ class Input {
   SDL_Gamepad* padAt(int port) const { return port >= 0 && port < kPorts ? pads_[port] : nullptr; }
   const std::string& savedPlayer(int port) const { return savedPlayers_[port]; }
 
+  /**
+   * Manette du joueur [port] reconnaissable : vibration courte (et la lumière de son joueur).
+   * Vrai si elle a pu vibrer.
+   */
+  bool identify(int port);
+  /** Vibration courte de la manette [id] (choix des joueurs : manette prise). */
+  static void buzz(SDL_JoystickID id);
+  /**
+   * Lumière de chaque manette à la couleur de son joueur (barre lumineuse des DualShock 4 /
+   * DualSense : bleu, rouge, vert, rose) et numéro de joueur (témoins des manettes Switch, DualSense).
+   */
+  void applyPlayerLights() const;
+
   /** Start + Select maintenus sur une manette (ouverture du menu). */
   bool menuCombo() const;
   int connected() const;
