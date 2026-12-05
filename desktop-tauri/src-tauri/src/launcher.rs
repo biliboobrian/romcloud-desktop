@@ -470,12 +470,16 @@ static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 /// Jeu lancé : compté jusqu'à sa fermeture ([game_exited]).
 pub fn game_started(pid: Option<u32>) {
     crate::console::track(pid);
-    RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let before = RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::console::on_game_started(pid, before == 0);
 }
 
 /// Jeu fermé : l'interface en est prévenue (« game:exited », statut du lobby de nouveau « en attente »).
 pub fn game_exited(game_id: &Value) {
-    let _ = RUNNING.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| Some(n.saturating_sub(1)));
+    let before = RUNNING.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| Some(n.saturating_sub(1)));
+    if before == Ok(1) {
+        crate::console::on_games_stopped();
+    }
     crate::events::emit("game:exited", json!({ "gameId": game_id, "running": RUNNING.load(std::sync::atomic::Ordering::SeqCst) }));
 }
 

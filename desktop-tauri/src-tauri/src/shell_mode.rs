@@ -263,10 +263,19 @@ pub fn apply_zoom(window: &tauri::WebviewWindow, console: bool) {
             .map(|m| m.size().height as f64 / m.scale_factor() / 820.0)
             .unwrap_or(1.0)
             .clamp(1.0, 3.0)
+            // Taille choisie dans les paramètres (Normale, Grande, Très grande).
+            * crate::settings::load()["uiScale"].as_f64().unwrap_or(1.0).clamp(0.8, 1.6)
     } else {
         1.0
     };
     let _ = window.set_zoom(factor);
+}
+
+/// Zoom de la fenêtre principale recalculé (taille de l'interface changée).
+pub fn reapply_zoom() {
+    if let Some(window) = crate::events::handle().and_then(|h| tauri::Manager::get_webview_window(h, "main")) {
+        apply_zoom(&window, active());
+    }
 }
 
 /// Droit d'éteindre le PC activé pour ce processus (exigé par la mise en veille).

@@ -218,44 +218,199 @@ mod imp {
         }
     }
 
+    /// Manette Sony ou Nintendo (Windows.Gaming.Input, que XInput ne voit pas) : boutons lus comme
+    /// ceux d'une manette Xbox (PS / Home = Guide, Create / Share / − = Back, Options / + = Start :
+    /// boutons 12, 8 et 9 de leur description HID).
+    struct Raw {
+        ctrl: windows::Gaming::Input::RawGameController,
+        id: String,
+        name: String,
+        warned: Option<&'static str>,
+        buttons: Vec<bool>,
+        switches: Vec<windows::Gaming::Input::GameControllerSwitchPosition>,
+        axes: Vec<f64>,
+        signature: u64,
+    }
+
+    const SONY: u16 = 0x054C;
+    const NINTENDO: u16 = 0x057E;
+
+    /// Liste des manettes Sony et Nintendo mise à jour ; [announce] : arrivées et départs signalés.
+    fn refresh_raw(known: &mut Vec<Raw>, announce: bool) {
+        use windows::Gaming::Input::{GameControllerSwitchPosition, RawGameController};
+        let Ok(all) = RawGameController::RawGameControllers() else { return };
+        let mut seen = Vec::new();
+        for ctrl in all {
+            let vendor = ctrl.HardwareVendorId().unwrap_or(0);
+            if vendor != SONY && vendor != NINTENDO {
+                continue;
+            }
+            let id = ctrl.NonRoamableId().map(|s| s.to_string()).unwrap_or_default();
+            seen.push(id.clone());
+            if known.iter().any(|r| r.id == id) {
+                continue;
+            }
+            let name = ctrl.DisplayName().map(|s| s.to_string()).unwrap_or_default();
+            let count = |n: windows::core::Result<i32>| n.unwrap_or(0).max(0) as usize;
+            let (b, s, a) = (count(ctrl.ButtonCount()), count(ctrl.SwitchCount()), count(ctrl.AxisCount()));
+            if announce {
+                crate::events::emit("console:pad", json!({ "name": name, "connected": true }));
+            }
+            known.push(Raw { ctrl, id, name, warned: None, buttons: vec![false; b], switches: vec![GameControllerSwitchPosition::Center; s], axes: vec![0.0; a], signature: 0 });
+        }
+        known.retain(|r| {
+            let keep = seen.contains(&r.id);
+            if !keep && announce {
+                crate::events::emit("console:pad", json!({ "name": r.name, "connected": false }));
+            }
+            keep
+        });
+    }
+
+    /// Boutons Guide / Back / Start de [r] (masque XInput) ; vrai en second si la manette a bougé.
+    fn read_raw(r: &mut Raw) -> (u16, bool) {
+        if r.ctrl.GetCurrentReading(&mut r.buttons, &mut r.switches, &mut r.axes).is_err() {
+            return (0, false);
+        }
+        let on = |i: usize| r.buttons.get(i).copied().unwrap_or(false);
+        let mut mask = 0u16;
+        if on(12) {
+            mask |= GUIDE;
+        }
+        if on(8) {
+            mask |= BACK;
+        }
+        if on(9) {
+            mask |= START;
+        }
+        // Empreinte des boutons, croix et sticks (au huitième près) : activité de l'utilisateur.
+        let mut sig: u64 = 0;
+        for (i, b) in r.buttons.iter().enumerate().take(48) {
+            if *b {
+                sig |= 1 << i;
+            }
+        }
+        for (i, s) in r.switches.iter().enumerate() {
+            sig = sig.wrapping_mul(31).wrapping_add(s.0 as u64 + i as u64);
+        }
+        for a in &r.axes {
+            sig = sig.wrapping_mul(31).wrapping_add((a * 8.0).round() as i64 as u64);
+        }
+        let moved = sig != r.signature;
+        r.signature = sig;
+        (mask, moved)
+    }
+
+    /// Batterie de [r] : Some("low" | "empty") sous 20 % / 5 %.
+    fn raw_battery(r: &Raw) -> Option<&'static str> {
+        let report = r.ctrl.TryGetBatteryReport().ok()?;
+        let left = report.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?;
+        let full = report.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?;
+        if full <= 0 {
+            return None;
+        }
+        let percent = left * 100 / full;
+        if percent <= 5 {
+            Some("empty")
+        } else if percent <= 20 {
+            Some("low")
+        } else {
+            None
+        }
+    }
+
+    /// Secondes depuis la dernière frappe ou le dernier mouvement de souris.
+    fn input_idle_secs() -> u64 {
+        use windows::Win32::System::SystemInformation::GetTickCount;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+            return 0;
+        }
+        (unsafe { GetTickCount() }.wrapping_sub(info.dwTime) / 1000) as u64
+    }
+
+    /// Manette utilisée : Windows ne s'endort pas et garde l'écran allumé (la manette ne compte pas
+    /// pour lui comme une activité, d'où l'écran éteint au milieu d'une partie d'émulateur).
+    fn keep_awake() {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+        unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+    }
+
     /// Boucle de surveillance (fil à part, toutes les 50 ms).
     pub fn watch() {
-        let Some(get_state) = load_xinput() else { return };
+        use std::time::{Duration, Instant};
+        use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let get_state = load_xinput();
         let mut connected = [false; 4];
+        let mut packets = [0u32; 4];
         let mut warned: [Option<&str>; 4] = [None; 4];
-        let mut held_since: Option<std::time::Instant> = None;
+        let mut raws: Vec<Raw> = Vec::new();
+        refresh_raw(&mut raws, false);
+        // Combinaison tenue (menu du jeu) et appui court sur Guide (menu rapide dans RomCloud).
+        let mut held_since: Option<Instant> = None;
         let mut fired = false;
+        let mut guide_since: Option<Instant> = None;
         let mut known_windows: Option<Vec<isize>> = None;
+        // Mise en veille après une inactivité : dernière action à la manette, réglage relu toutes les 10 s.
+        let mut last_pad = Instant::now();
+        let mut last_awake = Instant::now() - Duration::from_secs(60);
+        let mut idle_minutes: u64 = 30;
+        let mut idle_warned = false;
         let mut tick: u64 = 0;
         loop {
             let mut buttons = 0u16;
-            for i in 0..4u32 {
-                let slot = i as usize;
-                // Emplacement libre : relu toutes les 2 s seulement (lecture lente quand rien n'y est).
-                if !connected[slot] && tick % 40 != 0 {
-                    continue;
-                }
-                let mut state = XINPUT_STATE::default();
-                let now = unsafe { get_state(i, &mut state) } == 0;
-                if now != connected[slot] {
-                    connected[slot] = now;
-                    if !now {
-                        warned[slot] = None;
+            let mut moved = false;
+            if let Some(get_state) = get_state {
+                for i in 0..4u32 {
+                    let slot = i as usize;
+                    // Emplacement libre : relu toutes les 2 s seulement (lecture lente quand rien n'y est).
+                    if !connected[slot] && tick % 40 != 0 {
+                        continue;
                     }
-                    // Premier passage : manettes déjà là, pas annoncées.
-                    if tick > 0 {
-                        crate::events::emit("console:pad", json!({ "index": i, "connected": now }));
+                    let mut state = XINPUT_STATE::default();
+                    let now = unsafe { get_state(i, &mut state) } == 0;
+                    if now != connected[slot] {
+                        connected[slot] = now;
+                        if !now {
+                            warned[slot] = None;
+                        }
+                        // Premier passage : manettes déjà là, pas annoncées.
+                        if tick > 0 {
+                            crate::events::emit("console:pad", json!({ "index": i, "connected": now }));
+                        }
                     }
-                }
-                if now {
-                    buttons |= state.Gamepad.wButtons.0;
+                    if now {
+                        buttons |= state.Gamepad.wButtons.0;
+                        // Numéro de paquet : change à chaque mouvement de la manette.
+                        if state.dwPacketNumber != packets[slot] {
+                            moved |= tick > 0;
+                            packets[slot] = state.dwPacketNumber;
+                        }
+                    }
                 }
             }
-            // Guide tenu 1 s, ou Back + Start tenus 2 s.
+            if tick % 40 == 10 {
+                refresh_raw(&mut raws, true);
+            }
+            for r in &mut raws {
+                let (mask, m) = read_raw(r);
+                buttons |= mask;
+                moved |= m;
+            }
+            if moved {
+                last_pad = Instant::now();
+                if last_awake.elapsed() >= Duration::from_secs(30) {
+                    last_awake = Instant::now();
+                    keep_awake();
+                }
+            }
+            // Guide tenu 1 s, ou Back + Start tenus 2 s : menu du jeu.
             let guide = buttons & GUIDE != 0;
             let combo = buttons & (BACK | START) == BACK | START;
             if guide || combo {
-                let since = *held_since.get_or_insert_with(std::time::Instant::now);
+                let since = *held_since.get_or_insert_with(Instant::now);
                 let needed = if guide { 1000 } else { 2000 };
                 if !fired && since.elapsed().as_millis() >= needed {
                     fired = true;
@@ -265,6 +420,16 @@ mod imp {
                 }
             } else {
                 held_since = None;
+            }
+            // Guide relâché après un appui court, RomCloud au premier plan : menu rapide.
+            if guide {
+                guide_since.get_or_insert_with(Instant::now);
+            } else if let Some(since) = guide_since.take() {
+                if !fired && since.elapsed() < Duration::from_millis(600) && foreground_is_ours() {
+                    crate::events::emit("console:guide", ());
+                }
+            }
+            if !guide && !combo {
                 fired = false;
             }
             // Batterie des manettes sans fil : toutes les minutes.
@@ -279,6 +444,13 @@ mod imp {
                         crate::events::emit("console:padBattery", json!({ "index": i, "level": level }));
                     }
                     warned[slot] = level;
+                }
+                for r in &mut raws {
+                    let level = raw_battery(r);
+                    if level.is_some() && level != r.warned {
+                        crate::events::emit("console:padBattery", json!({ "name": r.name, "level": level }));
+                    }
+                    r.warned = level;
                 }
             }
             // Mode console : fenêtres apparues pendant que RomCloud est affiché (toutes les 2 s).
@@ -298,9 +470,100 @@ mod imp {
                     known_windows = None;
                 }
             }
+            // Mode console : mise en veille après [idle_minutes] sans rien faire (ni jeu ni
+            // téléchargement en cours), prévenue une minute avant.
+            if tick % 200 == 0 {
+                idle_minutes = crate::settings::load()["idleSleep"].as_u64().unwrap_or(30);
+            }
+            if tick % 20 == 5 {
+                let busy = !crate::shell_mode::active() || idle_minutes == 0 || crate::launcher::games_running() > 0 || crate::downloads::active_count() > 0;
+                let idle = last_pad.elapsed().as_secs().min(input_idle_secs());
+                let limit = idle_minutes * 60;
+                if busy || idle + 60 < limit {
+                    if idle_warned {
+                        idle_warned = false;
+                        crate::events::emit("console:idle", json!({ "seconds": null }));
+                    }
+                } else if idle >= limit {
+                    idle_warned = false;
+                    last_pad = Instant::now();
+                    crate::events::emit("console:idle", json!({ "seconds": null }));
+                    let _ = crate::shell_mode::power("sleep");
+                } else if !idle_warned {
+                    idle_warned = true;
+                    crate::events::emit("console:idle", json!({ "seconds": limit - idle }));
+                }
+            }
             tick += 1;
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Priorité du processus [pid] (None : RomCloud) : « below », « normal » ou « above ».
+    pub fn set_priority(pid: Option<u32>, level: &str) {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_SET_INFORMATION};
+        let class = match level {
+            "below" => BELOW_NORMAL_PRIORITY_CLASS,
+            "above" => ABOVE_NORMAL_PRIORITY_CLASS,
+            _ => NORMAL_PRIORITY_CLASS,
+        };
+        unsafe {
+            match pid {
+                None => {
+                    let _ = SetPriorityClass(GetCurrentProcess(), class);
+                }
+                Some(pid) => {
+                    if let Ok(h) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) {
+                        let _ = SetPriorityClass(h, class);
+                        let _ = CloseHandle(h);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mode d'alimentation de Windows (« Meilleures performances » de la barre des tâches) : actuel,
+    /// ou remplacé par [guid]. Fonctions de powrprof.dll lues à l'exécution (absentes avant Windows 10).
+    pub fn power_overlay(set: Option<windows::core::GUID>) -> Option<windows::core::GUID> {
+        type Get = unsafe extern "system" fn(*mut windows::core::GUID) -> u32;
+        type Set = unsafe extern "system" fn(windows::core::GUID) -> u32;
+        unsafe {
+            let name: Vec<u16> = "powrprof.dll".encode_utf16().chain(std::iter::once(0)).collect();
+            let module = LoadLibraryW(PCWSTR(name.as_ptr())).ok()?;
+            match set {
+                None => {
+                    let f = GetProcAddress(module, PCSTR(b"PowerGetEffectiveOverlayScheme\0".as_ptr()))?;
+                    let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, Get>(f);
+                    let mut guid = windows::core::GUID::zeroed();
+                    (get(&mut guid) == 0).then_some(guid)
+                }
+                Some(guid) => {
+                    let f = GetProcAddress(module, PCSTR(b"PowerSetActiveOverlayScheme\0".as_ptr()))?;
+                    let put = std::mem::transmute::<unsafe extern "system" fn() -> isize, Set>(f);
+                    (put(guid) == 0).then_some(guid)
+                }
+            }
+        }
+    }
+
+    /// Valeur DWORD de HKCU\[key]\[name].
+    pub fn read_hkcu_dword(key: &str, name: &str) -> Option<u32> {
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let (k, v) = (wide(key), wide(name));
+        let mut value = 0u32;
+        let mut size = 4u32;
+        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut size)) };
+        (status.0 == 0).then_some(value)
+    }
+
+    pub fn write_hkcu_dword(key: &str, name: &str, value: u32) -> bool {
+        use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD};
+        let (k, v) = (wide(key), wide(name));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), REG_DWORD.0, Some((&value as *const u32).cast()), 4).0 == 0 }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
     /// Processus [pid] fermé avec tous ceux qu'il a lancés (taskkill /T /F, sans fenêtre).
@@ -399,4 +662,171 @@ pub fn close_window(id: i64) -> Result<Value> {
     // Laisse au programme le temps de se fermer (ou d'afficher « Enregistrer ? »).
     std::thread::sleep(std::time::Duration::from_millis(600));
     Ok(windows())
+}
+
+// ---------------------------------------------------------------------------
+// Pendant les jeux : RomCloud se fait discret (priorité basse, mémoire de WebView2 rendue, interface
+// en pause), le jeu passe en priorité haute et Windows en mode « Meilleures performances » ; tout est
+// rétabli quand le dernier jeu se ferme.
+// ---------------------------------------------------------------------------
+
+/// Mode d'alimentation « Meilleures performances » (Windows 10 et 11, mode Équilibré).
+#[cfg(windows)]
+const BEST_PERFORMANCE: u128 = 0xded574b5_45a0_4f42_8737_46345c09c238;
+/// Mode de gestion « Performances élevées », à défaut (anciens PC, autres modes).
+#[cfg(windows)]
+const HIGH_PERFORMANCE_SCHEME: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
+/// Jeu lancé (processus [pid]) ; [first] : aucun autre jeu n'était ouvert.
+pub fn on_game_started(pid: Option<u32>, first: bool) {
+    std::thread::spawn(move || {
+        let _one = PERF.lock().unwrap();
+        game_started_now(pid, first);
+    });
+}
+
+/// Un seul changement de mode à la fois (lancement et fermeture rapprochés).
+static PERF: Mutex<()> = Mutex::new(());
+
+fn game_started_now(pid: Option<u32>, first: bool) {
+    #[cfg(windows)]
+    if pid.is_some() {
+        imp::set_priority(pid, "above");
+    }
+    if !first {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        imp::set_priority(None, "below");
+        webview_memory(true);
+        if crate::settings::load()["gamePerformance"].as_bool().unwrap_or(true) {
+            performance_on();
+        }
+    }
+    crate::events::emit("console:gameRunning", json!({ "running": true }));
+}
+
+/// Dernier jeu fermé.
+pub fn on_games_stopped() {
+    std::thread::spawn(|| {
+        let _one = PERF.lock().unwrap();
+        games_stopped_now();
+    });
+}
+
+/// Au démarrage : mode d'alimentation laissé par un jeu en cours quand RomCloud s'est fermé, remis.
+pub fn restore_performance() {
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        let _one = PERF.lock().unwrap();
+        performance_off();
+    });
+}
+
+fn games_stopped_now() {
+    #[cfg(windows)]
+    {
+        imp::set_priority(None, "normal");
+        webview_memory(false);
+        performance_off();
+    }
+    crate::events::emit("console:gameRunning", json!({ "running": false }));
+}
+
+/// Mémoire de WebView2 : rendue autant que possible pendant un jeu ([low]), puis normale.
+#[cfg(windows)]
+fn webview_memory(low: bool) {
+    let Some(window) = crate::events::handle().and_then(|h| tauri::Manager::get_webview_window(h, "main")) else { return };
+    let _ = window.with_webview(move |webview| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL};
+        use windows::core::Interface;
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(core) = core.cast::<ICoreWebView2_19>() {
+                let _ = core.SetMemoryUsageTargetLevel(if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL });
+            }
+        }
+    });
+}
+
+/// powercfg sans fenêtre : sa sortie.
+#[cfg(windows)]
+fn powercfg(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("powercfg.exe").args(args).creation_flags(0x0800_0000).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Premier GUID (8-4-4-4-12) du texte.
+#[cfg(windows)]
+fn find_guid(text: &str) -> Option<String> {
+    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .find(|w| w.len() == 36 && w.split('-').map(str::len).eq([8, 4, 4, 4, 12]))
+        .map(str::to_lowercase)
+}
+
+/// Windows en mode performance ; ce qu'il faudra remettre est gardé dans les réglages (rétabli au
+/// prochain démarrage si RomCloud est fermé pendant le jeu).
+#[cfg(windows)]
+fn performance_on() {
+    let mut restore = serde_json::Map::new();
+    let best = windows::core::GUID::from_u128(BEST_PERFORMANCE);
+    match imp::power_overlay(None) {
+        Some(previous) if previous == best => {}
+        Some(previous) if imp::power_overlay(Some(best)).is_some() => {
+            restore.insert("overlay".into(), json!(format!("{:032x}", previous.to_u128())));
+        }
+        _ => {
+            if let Some(previous) = powercfg(&["/getactivescheme"]).as_deref().and_then(find_guid) {
+                if previous != HIGH_PERFORMANCE_SCHEME && powercfg(&["/setactive", HIGH_PERFORMANCE_SCHEME]).is_some() {
+                    restore.insert("scheme".into(), json!(previous));
+                }
+            }
+        }
+    }
+    if !restore.is_empty() {
+        crate::settings::save(json!({ "perfRestore": restore }));
+    }
+}
+
+/// Mode d'alimentation d'avant le jeu remis.
+#[cfg(windows)]
+fn performance_off() {
+    let restore = crate::settings::load()["perfRestore"].clone();
+    if restore.is_null() {
+        return;
+    }
+    if let Some(guid) = restore["overlay"].as_str().and_then(|s| u128::from_str_radix(s, 16).ok()) {
+        imp::power_overlay(Some(windows::core::GUID::from_u128(guid)));
+    }
+    if let Some(scheme) = restore["scheme"].as_str() {
+        powercfg(&["/setactive", scheme]);
+    }
+    crate::settings::save(json!({ "perfRestore": null }));
+}
+
+// ---------------------------------------------------------------------------
+// Bouton Xbox : la Game Bar de Windows s'ouvre aussi à l'appui (HKCU, réglage de Windows) ; en mode
+// console, il peut être laissé à RomCloud (menu rapide, menu du jeu).
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+const GAME_BAR: &str = r"Software\Microsoft\GameBar";
+
+/// Vrai si le bouton Xbox ouvre la Game Bar de Windows.
+pub fn guide_opens_game_bar() -> bool {
+    #[cfg(windows)]
+    return imp::read_hkcu_dword(GAME_BAR, "UseNexusForGameBarEnabled").unwrap_or(1) != 0;
+    #[cfg(not(windows))]
+    false
+}
+
+pub fn set_guide_opens_game_bar(on: bool) -> Result<Value> {
+    #[cfg(windows)]
+    if !imp::write_hkcu_dword(GAME_BAR, "UseNexusForGameBarEnabled", u32::from(on)) {
+        return Err(AppError::msg("registre : écriture refusée"));
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+    Ok(json!(guide_opens_game_bar()))
 }

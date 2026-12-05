@@ -80,9 +80,16 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_WinRT",
+    "Gaming_Input",
+    "Devices_Power",
 ] }
 # Interface COM IPolicyConfig (sortie audio par défaut) déclarée avec la macro « interface ».
 windows-core = "0.62"
+# Mémoire de WebView2 réduite pendant les jeux (ICoreWebView2_19), même version que celle de Tauri.
+webview2-com = "0.39"
 
 [dev-dependencies]
 # Tests : archives xz écrites comme celles du serveur.

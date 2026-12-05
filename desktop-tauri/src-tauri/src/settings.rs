@@ -25,6 +25,12 @@ fn defaults() -> Map<String, Value> {
         "pendingErrors": [],
         // Profil connecté : états du moteur intégré envoyés en ligne après la partie.
         "autoUploadStates": true,
+        // Mode console : Windows en mode performance pendant les jeux, effets visuels (auto / full /
+        // reduced), taille de l'interface, mise en veille après N minutes sans rien faire (0 : jamais).
+        "gamePerformance": true,
+        "effects": "auto",
+        "uiScale": 1,
+        "idleSleep": 30,
     });
     match value {
         Value::Object(map) => map,

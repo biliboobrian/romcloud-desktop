@@ -282,8 +282,10 @@
           main.scrollTop += scrollY * 18;
         }
       }
-      if (navigator.getGamepads().some(Boolean)) requestAnimationFrame(frame);
-      else running = false;
+      // Fenêtre inactive (jeu au premier plan) : manettes relues 4 fois par seconde seulement.
+      if (!navigator.getGamepads().some(Boolean)) running = false;
+      else if (document.hasFocus()) requestAnimationFrame(frame);
+      else setTimeout(() => frame(performance.now()), 250);
     }
 
     window.addEventListener('gamepadconnected', () => {

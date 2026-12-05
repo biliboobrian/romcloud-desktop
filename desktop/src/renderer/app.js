@@ -98,6 +98,10 @@
     file: 'M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z',
     drive: 'M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z',
     windows: 'M3 5H1v16c0 1.1.9 2 2 2h16v-2H3V5zm18-4H7c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 16H7V3h14v14z',
+    volume: 'M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z',
+    volumeOff: 'M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z',
+    wifi: 'M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3c-1.65-1.66-4.34-1.66-6 0zm-4-4l2 2c2.76-2.76 7.24-2.76 10 0l2-2C15.14 9.14 8.87 9.14 5 13z',
+    bluetooth: 'M17.71 7.71L12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z',
     pad: 'M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm4-3a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z',
   };
   const icon = (name, size = 20) => `<svg class="icon" viewBox="0 0 24 24" style="width:${size}px;height:${size}px"><path d="${ICONS[name]}"/></svg>`;
@@ -1638,18 +1642,66 @@
       return;
     }
     const rows = S.games.query.trim() ? [{ title: S.games.query, games }] : carouselRows(games, S.games.downloaded);
+    const card = (g) => cardHtml(g, S.games.downloaded);
+    const keep = [S.focusedGameId, pendingCardId()];
     // Bannière fixe en haut (image du jeu, système, titre) : les rangées défilent dessous.
     main.innerHTML = `<div class="carousel home">
       <div class="backdrop" id="backdropBg"></div>
       <div class="carousel-head"><div class="backdrop" id="backdrop"></div><div class="hero" id="hero"></div></div>
       ${rows.map((r) => `<section class="row"><h3>${esc(r.title)} <span class="count">· ${r.games.length}</span></h3>
-        <div class="row-track">${r.games.map((g) => cardHtml(g, S.games.downloaded)).join('')}</div></section>`).join('')}
+        <div class="row-track">${r.games.slice(0, chunkCount(r.games, keep)).map(card).join('')}</div></section>`).join('')}
     </div>`;
     bindCarouselMouse(main);
     renderHero();
     // Comme l'accueil (B garde le retour).
     bindHeroCards(main, games, { escDetails: false });
+    bindRowChunks(main, rows, card, (box) => bindHeroCards(box, games, { escDetails: false }));
     focusShownCard();
+  }
+
+  /**
+   * Grandes bibliothèques : une rangée n'affiche d'abord que ses [ROW_CHUNK] premières cartes (plus
+   * celles à resélectionner, [keep]) ; la suite arrive quand on approche de la fin de la rangée.
+   */
+  const ROW_CHUNK = 30;
+  function chunkCount(list, keep = []) {
+    if (list.length <= ROW_CHUNK * 2) return list.length;
+    let n = ROW_CHUNK;
+    for (const id of keep) {
+      const i = id == null ? -1 : list.findIndex((g) => g.id === id);
+      if (i >= 0) n = Math.max(n, i + 12);
+    }
+    return Math.min(list.length, n);
+  }
+
+  /** Jeu que restoreFocus doit resélectionner (retour sur l'écran), s'il y en a un. */
+  function pendingCardId() {
+    const m = /data-card="(\d+)"/.exec(pendingFocus?.selector || '');
+    return m ? Number(m[1]) : null;
+  }
+
+  /** Cartes suivantes de chaque rangée ajoutées au défilement ou au focus près de la fin ; [bind] les relie. */
+  function bindRowChunks(main, rows, cardFn, bind) {
+    $$('.row-track', main).forEach((track, i) => {
+      const list = rows[i]?.games;
+      if (!list || track.children.length >= list.length) return;
+      let shown = track.children.length;
+      const more = () => {
+        if (shown >= list.length || !track.isConnected) return;
+        const box = document.createElement('div');
+        box.innerHTML = list.slice(shown, shown + ROW_CHUNK).map(cardFn).join('');
+        shown = Math.min(list.length, shown + ROW_CHUNK);
+        bind(box);
+        track.append(...box.children);
+      };
+      track.addEventListener('scroll', () => {
+        if (track.scrollLeft + track.clientWidth * 2 >= track.scrollWidth) more();
+      }, { passive: true });
+      track.addEventListener('focusin', (e) => {
+        const c = e.target.closest('[data-card]');
+        if (c && [...track.children].indexOf(c) >= shown - 8) more();
+      });
+    });
   }
 
   /**
@@ -2108,7 +2160,10 @@
   });
 
   // Lobbies et pastilles : relus toutes les 3 s (profil connecté).
-  setInterval(() => refreshLobbies(), 3000);
+  setInterval(() => {
+    // Jeu en cours hors lobby : rien à relire, RomCloud se fait discret.
+    if (!S.gameRunning || S.lobby) refreshLobbies();
+  }, 3000);
 
   // Activité de l'utilisateur : joueur « présent » pour les autres (signalée au plus toutes les 30 s).
   let lastActivity = 0;
@@ -2369,13 +2424,39 @@
   }
 
   /** Lance le jeu ; `options.resume` : reprend la partie sauvegardée (moteur intégré). */
+  /**
+   * Écran de lancement (jaquette, titre, « Lancement… ») : retiré quand le jeu prend le premier plan,
+   * en cas d'erreur, ou au bout de 15 s.
+   */
+  let launchTimer = 0;
+  function showLaunch(game) {
+    hideLaunch();
+    const cover = mediaUrl(game, 'boxart', 'thumb');
+    const el = document.createElement('div');
+    el.id = 'launchOverlay';
+    el.innerHTML = `<div class="launch-card">${cover ? `<img src="${esc(cover)}" alt="">` : ''}
+      <h2>${esc(game.title)}</h2><p class="muted"><span class="rc-spin"></span>${esc(t('launch.starting'))}</p></div>`;
+    document.body.append(el);
+    launchTimer = setTimeout(hideLaunch, 15000);
+  }
+  function hideLaunch() {
+    clearTimeout(launchTimer);
+    $('#launchOverlay')?.remove();
+  }
+  window.addEventListener('blur', hideLaunch);
+
   async function play(system, game, options) {
     // Lancement plus long que d'habitude (cœur du moteur intégré à télécharger) : message d'attente.
     const waiting = setTimeout(() => toast(t('emu.preparing')), 700);
+    showLaunch(game);
     try {
       const result = await call(rc.launcher.play, system, game, options);
-      if (result?.manual) showManualLaunch(result);
+      if (result?.manual) {
+        hideLaunch();
+        showManualLaunch(result);
+      }
     } catch (err) {
+      hideLaunch();
       const key = err.info?.key;
       rc.account.reportError({ context: `launch:${system.id}`, message: err.message, details: game.fileName });
       if (key === 'errors.emulatorMissing') {
@@ -4806,7 +4887,39 @@
   let consoleTimers = [];
   let power = { battery: null, charging: false };
 
+  /**
+   * Effets visuels réduits (classe « lite » : ni transitions, ni flous, ni ombres) : réglage « effects »,
+   * ou en automatique en mode console sur un petit PC (4 cœurs ou 4 Go au plus, carte graphique Intel
+   * intégrée ou pilote de base).
+   */
+  let gpuNameCache = null;
+  function gpuName() {
+    if (gpuNameCache != null) return gpuNameCache;
+    gpuNameCache = '';
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+      if (ext) gpuNameCache = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch {
+      // pas de WebGL : nom inconnu
+    }
+    return gpuNameCache;
+  }
+  function liteWanted() {
+    const mode = S.settings.effects || 'auto';
+    if (mode !== 'auto') return mode === 'reduced';
+    if (!S.shell.active) return false;
+    if ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4) return true;
+    const gpu = gpuName();
+    return (/intel/i.test(gpu) && !/\barc\b/i.test(gpu)) || /basic render|swiftshader|llvmpipe/i.test(gpu);
+  }
+  function applyEffects() {
+    document.body.classList.toggle('lite', liteWanted());
+  }
+
   function applyConsole() {
+    applyEffects();
     const on = Boolean(S.shell.active);
     document.body.classList.toggle('console', on);
     $('#consoleStatus').classList.toggle('hidden', !on);
@@ -4905,11 +5018,62 @@
     return `<div class="set-card rows">${settingRow(t('shell.enableShort'), t('shell.enableHint'), switchHtml('shellMode', Boolean(S.shell.enabled), t('shell.enableShort'), Boolean(S.shell.other)))}</div>
       <div class="set-note">${icon('info', 20)}<span>${esc(t('shell.escapeHint'))}</span></div>${other}
       <p class="set-hint" id="shellNote">${S.shell.enabled !== S.shell.active && !S.shell.other ? esc(t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession')) : ''}</p>
-      ${autologonHtml()}`;
+      ${autologonHtml()}
+      <h2 class="set-sub">${esc(t('tune.title'))}</h2>
+      <div class="set-card rows">
+        ${settingRow(t('tune.gamePerf'), t('tune.gamePerfHint'), switchHtml('gamePerfSwitch', S.settings.gamePerformance !== false, t('tune.gamePerf')))}
+        ${settingRow(t('tune.gameBar'), t('tune.gameBarHint'), switchHtml('gameBarSwitch', false, t('tune.gameBar')))}
+        ${settingRow(t('tune.idle'), t('tune.idleHint'), segmentHtml('idle', [['0', t('tune.never')], ['15', '15 min'], ['30', '30 min'], ['60', '60 min']], String(S.settings.idleSleep ?? 30)))}
+        ${settingRow(t('tune.size'), t('tune.sizeHint'), segmentHtml('uiscale', [['1', t('tune.size.normal')], ['1.15', t('tune.size.large')], ['1.3', t('tune.size.xlarge')]], String(S.settings.uiScale ?? 1)))}
+        ${settingRow(t('tune.effects'), t('tune.effectsHint'), segmentHtml('effects', [['auto', t('tune.effects.auto')], ['full', t('tune.effects.full')], ['reduced', t('tune.effects.reduced')]], S.settings.effects || 'auto'))}
+      </div>`;
+  }
+
+  /** Réglages de la section Mode console (hors activation) : enregistrés au choix. */
+  function bindConsoleTuning() {
+    const perf = $('#gamePerfSwitch');
+    if (perf) {
+      perf.onclick = async () => {
+        const on = perf.getAttribute('aria-checked') !== 'true';
+        S.settings = await call(rc.settings.save, { gamePerformance: on });
+        perf.setAttribute('aria-checked', String(on));
+      };
+    }
+    // Interrupteur allumé : bouton Xbox laissé à RomCloud (Game Bar de Windows désactivée).
+    const bar = $('#gameBarSwitch');
+    if (bar) {
+      call(rc.console.gameBar).then((opens) => bar.setAttribute('aria-checked', String(!opens))).catch(() => {});
+      bar.onclick = async () => {
+        const reserve = bar.getAttribute('aria-checked') !== 'true';
+        try {
+          const opens = await call(rc.console.setGameBar, !reserve);
+          bar.setAttribute('aria-checked', String(!opens));
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+        }
+      };
+    }
+    const segment = (attr, patch, after) => {
+      for (const el of $$(`[data-${attr}]`)) {
+        el.onclick = async () => {
+          if (el.classList.contains('on')) return;
+          S.settings = await call(rc.settings.save, patch(el.dataset[attr]));
+          for (const other of $$(`[data-${attr}]`)) {
+            other.classList.toggle('on', other === el);
+            other.setAttribute('aria-pressed', String(other === el));
+          }
+          after?.();
+        };
+      }
+    };
+    segment('idle', (v) => ({ idleSleep: Number(v) }));
+    segment('uiscale', (v) => ({ uiScale: Number(v) }), () => call(rc.shellMode.applyZoom).catch(() => {}));
+    segment('effects', (v) => ({ effects: v }), applyEffects);
   }
 
   function bindShellSettings() {
     bindAutologon();
+    bindConsoleTuning();
     const box = $('#shellMode');
     if (!box) return;
     box.onclick = async () => {
@@ -5006,10 +5170,127 @@
 
   rc.console.onGameMenu((info) => openGameMenu(info));
   rc.console.onWindowAppeared(({ id, title }) => toast(t('win.appeared', { title }), { action: t('win.show'), onAction: () => call(rc.console.focusWindow, id).catch(() => {}), duration: 10000 }));
-  rc.console.onPad(({ index, connected }) => {
-    if (S.shell.active) toast(t(connected ? 'pad.joined' : 'pad.left', { n: index + 1 }));
+  // Manette Xbox : son numéro ; manette Sony ou Nintendo : son nom.
+  rc.console.onPad(({ index, name, connected }) => {
+    if (!S.shell.active) return;
+    const key = connected ? 'pad.joined' : 'pad.left';
+    toast(t(name ? `${key}Name` : key, { n: (index ?? 0) + 1, name }));
   });
-  rc.console.onPadBattery(({ index, level }) => toast(t(level === 'empty' ? 'pad.batteryEmpty' : 'pad.batteryLow', { n: index + 1 }), { type: 'error', duration: 10000 }));
+  rc.console.onPadBattery(({ index, name, level }) => {
+    const key = level === 'empty' ? 'pad.batteryEmpty' : 'pad.batteryLow';
+    toast(t(name ? `${key}Name` : key, { n: (index ?? 0) + 1, name }), { type: 'error', duration: 10000 });
+  });
+
+  /** Section des paramètres ouverte directement (menu rapide). */
+  function openSettingsSection(section) {
+    $('#modalRoot').innerHTML = '';
+    S.settingsSection = section;
+    S.history = [];
+    go({ name: 'settings' }, { replace: true });
+  }
+
+  /**
+   * Menu rapide (appui court sur le bouton Xbox, RomCloud au premier plan) : volume, puis Wi-Fi,
+   * Bluetooth, écrans, fenêtres ouvertes, alimentation et paramètres.
+   */
+  const QUICK_ITEMS = [
+    ['wifi', 'wifi'],
+    ['bluetooth', 'bluetooth'],
+    ['screens', 'desktop'],
+    ['windows', 'windows'],
+    ['power', 'power'],
+    ['settings', 'gear'],
+  ];
+  let quickVolumeTimer = 0;
+  function openQuickMenu() {
+    if ($('#quickMenu')) return ($('#modalRoot').innerHTML = '');
+    const root = modal({
+      title: t('qm.title'),
+      body: `<div id="quickMenu">
+          <div class="qm-volume"><button class="icon-btn" id="qmMute" title="${esc(t('dev.mute'))}">${icon('volume', 24)}</button>
+            <input type="range" id="qmVol" min="0" max="100" step="1" value="${S.devices.sound?.volume ?? 50}" aria-label="${esc(t('dev.volume'))}"><span id="qmVolValue">…</span></div>
+          <div class="power-list">${QUICK_ITEMS.map(([id, ic]) => `<button class="power-item" data-qm="${id}">${icon(ic, 26)}<span><strong>${esc(t(`qm.${id}`))}</strong></span></button>`).join('')}</div>
+        </div>`,
+      buttons: [{ label: t('app.close'), kind: 'ghost' }],
+    });
+    const range = $('#qmVol', root);
+    const paint = () => {
+      const s = S.devices.sound;
+      if (!s || !$('#qmVol')) return;
+      range.value = s.volume;
+      $('#qmVolValue', root).textContent = s.muted ? t('dev.muted') : `${s.volume} %`;
+      $('#qmMute', root).innerHTML = icon(s.muted ? 'volumeOff' : 'volume', 24);
+    };
+    call(rc.sound.state).then((s) => {
+      S.devices.sound = s;
+      paint();
+    }).catch(() => ($('#qmVolValue', root).textContent = ''));
+    range.addEventListener('input', () => {
+      $('#qmVolValue', root).textContent = `${range.value} %`;
+      clearTimeout(quickVolumeTimer);
+      quickVolumeTimer = setTimeout(async () => {
+        S.devices.sound = await call(rc.sound.setVolume, Number(range.value)).catch(() => S.devices.sound);
+        paint();
+      }, 80);
+    });
+    $('#qmMute', root).onclick = async () => {
+      S.devices.sound = await call(rc.sound.setMute, !S.devices.sound?.muted).catch(() => S.devices.sound);
+      paint();
+    };
+    for (const el of $$('[data-qm]', root)) {
+      el.onclick = () => {
+        const id = el.dataset.qm;
+        $('#modalRoot').innerHTML = '';
+        if (id === 'windows') return openWindows();
+        if (id === 'power') return openPowerMenu();
+        openSettingsSection(id === 'settings' ? 'server' : id);
+      };
+    }
+    $('[data-qm]', root).focus();
+  }
+  rc.console.onGuide(() => {
+    // Autre fenêtre ouverte (confirmation, menu du jeu…) : le bouton ne la remplace pas.
+    if (!S.shell.active || ($('#modalRoot').innerHTML && !$('#quickMenu'))) return;
+    openQuickMenu();
+  });
+
+  // Mise en veille automatique (mode console, rien en cours) : prévenue une minute avant ; toucher la
+  // manette, la souris ou le clavier l'annule (« seconds » vide : fenêtre refermée).
+  let idleTimer = 0;
+  rc.console.onIdle(({ seconds }) => {
+    clearInterval(idleTimer);
+    if (seconds == null) {
+      if ($('#idleBox')) $('#modalRoot').innerHTML = '';
+      return;
+    }
+    let left = seconds;
+    modal({ title: t('idle.title'), body: `<p id="idleBox">${esc(t('idle.text', { n: left }))}</p>`, buttons: [{ label: t('idle.stay'), kind: 'primary' }] });
+    idleTimer = setInterval(() => {
+      left -= 1;
+      const p = $('#idleBox');
+      if (!p || left <= 0) return clearInterval(idleTimer);
+      p.textContent = t('idle.text', { n: left });
+    }, 1000);
+  });
+
+  // Jeu en cours : interface en pause (animations, lobbies) ; au retour, petite animation d'entrée.
+  let returnPending = false;
+  const playReturn = () => {
+    returnPending = false;
+    document.body.classList.add('returning');
+    setTimeout(() => document.body.classList.remove('returning'), 700);
+  };
+  rc.console.onGameRunning(({ running }) => {
+    S.gameRunning = running;
+    document.body.classList.toggle('game-running', running);
+    hideLaunch();
+    if (running) return;
+    if (document.hasFocus()) playReturn();
+    else returnPending = true;
+  });
+  window.addEventListener('focus', () => {
+    if (returnPending) playReturn();
+  });
 
   // ---------------------------------------------------------------------------
   // Ouverture de session automatique (section Mode console ; voir autologon.rs)
@@ -5559,6 +5840,7 @@
     S.shell = await call(rc.shellMode.state).catch(() => S.shell);
     applyConsole();
     render();
+    hideSplash();
     checkUpdate();
     if (S.settings.serverUrl) await loadSystems();
     // Ouvert par le raccourci d'un jeu sur le bureau (puis raccourcis utilisés RomCloud ouvert).
@@ -5566,5 +5848,12 @@
       playFromShortcut(await call(rc.shortcut.pending).catch(() => null));
       rc.shortcut.onPlay(playFromShortcut);
     }
-  })();
+  })().finally(hideSplash);
+
+  function hideSplash() {
+    const el = $('#splash');
+    if (!el || el.classList.contains('gone')) return;
+    el.classList.add('gone');
+    setTimeout(() => el.remove(), 450);
+  }
 })();

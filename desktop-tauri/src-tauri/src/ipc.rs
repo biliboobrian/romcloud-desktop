@@ -230,6 +230,10 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         "shellMode:state" => crate::shell_mode::state(),
         "shellMode:setEnabled" => crate::shell_mode::set_enabled(arg(a, 0).as_bool().unwrap_or(false))?,
         "shellMode:status" => crate::shell_mode::status(),
+        "shellMode:applyZoom" => {
+            crate::shell_mode::reapply_zoom();
+            Value::Null
+        }
         "shellMode:power" => {
             crate::shell_mode::power(&str_arg(a, 0))?;
             Value::Null
@@ -267,6 +271,8 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         }
         "console:resumeGame" => crate::console::resume_game()?,
         "console:quitGame" => crate::console::quit_game()?,
+        "console:gameBar" => json!(crate::console::guide_opens_game_bar()),
+        "console:setGameBar" => crate::console::set_guide_opens_game_bar(arg(a, 0).as_bool().unwrap_or(true))?,
         "files:list" => {
             let path = str_arg(a, 0);
             tokio::task::spawn_blocking(move || crate::files::list(&path)).await.map_err(|e| AppError::msg(e.to_string()))??

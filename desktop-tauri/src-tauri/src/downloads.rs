@@ -75,6 +75,11 @@ fn key(game_id: &Value) -> String {
 }
 
 /// État des téléchargements : { [gameId]: état }.
+/// Téléchargements en cours (hors pause) : la mise en veille automatique attend qu'ils finissent.
+pub fn active_count() -> usize {
+    ACTIVE.lock().unwrap().values().filter(|d| d.state["status"] == "running" && !is_paused(&d.state)).count()
+}
+
 pub fn states() -> Value {
     let active = ACTIVE.lock().unwrap();
     Value::Object(active.iter().map(|(id, d)| (id.clone(), d.state.clone())).collect::<Map<_, _>>())

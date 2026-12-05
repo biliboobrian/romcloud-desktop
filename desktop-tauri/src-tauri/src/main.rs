@@ -92,6 +92,7 @@ fn main() {
             netplay::start();
             // Manettes lues pendant les jeux (menu du jeu), fenêtres des autres programmes.
             console::start();
+            console::restore_performance();
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
             // Développement : outils de débogage de WebView2 sur le port ROMCLOUD_DEBUG_PORT (arguments
             // par défaut de Tauri conservés).
