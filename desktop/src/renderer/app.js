@@ -55,6 +55,7 @@
     // Mode console : RomCloud à la place du bureau Windows (choisi pour ce compte ; actif dans cette session).
     shell: { available: false, enabled: false, active: false, other: null },
     winUpdate: { data: null, searching: false, installing: false, error: null, timer: 0 }, // Mise à jour Windows (mode console)
+    devices: { sound: null, wifi: null, bluetooth: null, btFound: null, busy: {}, error: null }, // Son, Wi-Fi, Bluetooth (mode console)
   };
 
   // ---------------------------------------------------------------------------
@@ -485,10 +486,28 @@
     ? `<input type="search" class="search-box" id="globalSearch" placeholder="${esc(t('app.searchAll'))}" value="${esc(S.search.query)}">`
     : '');
 
+  /**
+   * Champ de recherche vide quitté pour de bon : [close] le retire. Pas quand le focus va au clavier
+   * virtuel ou que la fenêtre perd le focus (il reste là au retour).
+   */
+  function closeEmptySearchOnLeave(box, close) {
+    box.addEventListener('blur', () => setTimeout(() => {
+      if (box.value.trim() || !box.isConnected || !document.hasFocus()) return;
+      if (document.activeElement === box || document.activeElement?.closest('#osk')) return;
+      close();
+    }));
+  }
+
   function bindGlobalSearch() {
     const box = $('#globalSearch');
     if (!box) return;
     box.oninput = (e) => setSearch(e.target.value);
+    // Loupe cliquée puis rien cherché : le champ disparaît en le quittant (sans tout réafficher : le
+    // clic qui a déplacé le focus n'est pas perdu).
+    closeEmptySearchOnLeave(box, () => {
+      S.searchOpen = false;
+      box.remove();
+    });
     box.onkeydown = (e) => {
       // Échap dans un champ vide : il se referme.
       if (e.key === 'Escape' && !box.value) {
@@ -1120,6 +1139,19 @@
     bindCarouselMouse(main);
     renderHero();
     bindHeroCards(main, homeGames());
+    focusShownCard();
+  }
+
+  /**
+   * Carte encadrée dans la bannière (jeu ou système) : focus posé dessus à l'affichage de l'écran,
+   * pour que A / Entrée la lance tout de suite (sinon le premier appui ne fait que la sélectionner).
+   * Pas si le focus est déjà ailleurs dans la page (champ de recherche, bouton de la barre du haut).
+   */
+  function focusShownCard(card = $('#main .game-card.selected, #main .system-card.selected')) {
+    const active = document.activeElement;
+    if (!card || (active && active !== document.body && active.isConnected)) return;
+    if (!card.hasAttribute('tabindex')) card.tabIndex = -1;
+    card.focus({ preventScroll: true });
   }
 
   /**
@@ -1245,6 +1277,7 @@
     // revient en haut et sa carte en vue.
     const card = $$('[data-system]', main).find((el) => el.dataset.system === S.homeSystemId) || $('[data-system]', main);
     selectHomeSystem(card.dataset.system);
+    focusShownCard(card);
     const row = card.closest('.row');
     if (row !== $('.row', main)) main.scrollTop = row.offsetTop - $('.carousel-head', main).offsetHeight;
     const track = card.closest('.row-track');
@@ -1340,6 +1373,7 @@
     bindCarouselMouse(main);
     renderHero();
     bindHeroCards(main, searchGames());
+    focusShownCard();
   }
 
   // ---------------------------------------------------------------------------
@@ -1566,7 +1600,7 @@
       e.stopPropagation();
       gameSearch.blur();
     };
-    gameSearch.onblur = () => { if (!gameSearch.value) gameSearch.classList.add('hidden'); };
+    closeEmptySearchOnLeave(gameSearch, () => gameSearch.classList.add('hidden'));
     $('#refreshBtn').onclick = loadGames;
     $('#setupBtn').onclick = () => openSystemSetup(S.route.systemId);
     $('#netplayBtn')?.addEventListener('click', showMultiplayer);
@@ -1601,6 +1635,7 @@
     renderHero();
     // Comme l'accueil (B garde le retour).
     bindHeroCards(main, games, { escDetails: false });
+    focusShownCard();
   }
 
   /**
@@ -2842,7 +2877,9 @@
     // Image du jeu affichée tout de suite, à sa place définitive : l'écran précédent (carrousel, qui
     // a déjà perdu ses classes) ne reste pas visible, décalé, pendant la lecture des informations.
     const bg = backdropUrl(game);
-    if (!$(`.gsheet[data-game="${game.id}"]`, main)) main.innerHTML = `<div class="detail gsheet" data-game="${game.id}"><div class="gs-bg">${bg ? `<img src="${esc(bg)}" alt="">` : ''}</div></div>`;
+    // Arrivée sur la fiche (pas un réaffichage) : focus sur le bouton principal une fois affichée.
+    const arriving = !$(`.gsheet[data-game="${game.id}"]`, main);
+    if (arriving) main.innerHTML = `<div class="detail gsheet" data-game="${game.id}"><div class="gs-bg">${bg ? `<img src="${esc(bg)}" alt="">` : ''}</div></div>`;
     const downloaded = new Set(await call(rc.library.downloaded, [system], [game]));
     const multiDisc = downloaded.size > 0 && (game.parts || []).some((p) => p.kind === 'disc');
     const [emu, localPath, missingBios, emulators, command, localResume, online, history, issues, discs] = await Promise.all([
@@ -3108,6 +3145,15 @@
         },
       ],
     }));
+    // Bouton principal (Reprendre, Jouer, Configurer, Télécharger, reprise du téléchargement) : focus à
+    // l'arrivée, ou quand l'élément qui l'avait a disparu au réaffichage.
+    const active = document.activeElement;
+    if (arriving || !active || active === document.body || !active.isConnected) {
+      const usable = (b) => !b.hidden && !b.disabled;
+      const buttons = $$('.gs-left .actions .btn', main);
+      // Téléchargement en cours : « Pause » (seul bouton, pas en couleur principale).
+      (buttons.find((b) => b.classList.contains('primary') && usable(b)) || buttons.find(usable))?.focus({ preventScroll: true });
+    }
   }
 
   /** Bloc d'un émulateur du catalogue : emplacement, téléchargement, ligne de commande. */
@@ -4017,7 +4063,7 @@
   }
 
   // Sections des paramètres (colonne de gauche) ; Mode console seulement là où il est possible.
-  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'console', 'winupdate', 'about'];
+  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'console', 'sound', 'wifi', 'bluetooth', 'winupdate', 'about'];
 
   /** Interrupteur (rôle switch) : piste colorée et pastille à droite quand il est actif. */
   const switchHtml = (id, on, label, disabled = false) => `<button class="switch" role="switch" id="${id}" aria-checked="${on}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}><span></span></button>`;
@@ -4047,7 +4093,7 @@
   async function renderSettings() {
     const s = S.settings;
     // Mode console : console seulement là où il est possible, Mise à jour Windows seulement en mode console.
-    const sections = SETTINGS_SECTIONS.filter((id) => (id !== 'console' || S.shell.available) && (id !== 'winupdate' || S.shell.active));
+    const sections = SETTINGS_SECTIONS.filter((id) => (id !== 'console' || S.shell.available) && ((id !== 'winupdate' && !DEVICE_SECTIONS.includes(id)) || S.shell.active));
     const section = sections.includes(S.settingsSection) ? S.settingsSection : 'server';
     const [version, emulators, keys] = await Promise.all([
       call(rc.app.version),
@@ -4100,6 +4146,9 @@
         <div class="line"><button class="btn" id="keysReset">${esc(t('settings.keyReset'))}</button></div>` : '',
       console: shellSettingsHtml(),
       winupdate: `<div id="wuPanel">${winUpdateHtml()}</div>`,
+      sound: '<div id="devPanel"></div>',
+      wifi: '<div id="devPanel"></div>',
+      bluetooth: '<div id="devPanel"></div>',
       about: `<div class="set-card rows">
           ${settingRow(t('settings.versionShort', { v: version }), t('settings.versionHint'), '')}
           ${settingRow(t('report.section'), t('report.hint'), `<button class="btn" id="reportBtn">${esc(t('report.send'))}</button>`)}
@@ -4176,11 +4225,287 @@
     }
     if (section === 'keyboard') bindKeyboard(keys);
     if (section === 'console') bindShellSettings();
+    // Son, Wi-Fi, Bluetooth : dernier état affiché tout de suite, puis relu.
+    if (section === 'sound') {
+      paintDevices();
+      loadDevices('sound', () => call(rc.sound.state));
+    }
+    if (section === 'wifi') {
+      paintDevices();
+      if (!S.devices.wifi) loadDevices('wifi', () => call(rc.wifi.state, false)).then(() => wifiScan());
+      else wifiScan();
+    }
+    if (section === 'bluetooth') {
+      paintDevices();
+      loadDevices('bluetooth', () => call(rc.bluetooth.state));
+    }
     if (section === 'winupdate') {
       bindWinUpdate();
       if (!S.winUpdate.data && !S.winUpdate.searching) refreshWinUpdate(true);
     }
     if (section === 'about') $('#reportBtn').onclick = showReport;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Son, Wi-Fi et Bluetooth du PC (paramètres du mode console, où le bureau de Windows n'est pas là)
+  // ---------------------------------------------------------------------------
+
+  const DEVICE_SECTIONS = ['sound', 'wifi', 'bluetooth'];
+
+  /** Élément retrouvé après un nouvel affichage du panneau : son id, sinon son premier attribut data-. */
+  function focusKey(el) {
+    if (!el || !$('#devPanel')?.contains(el)) return null;
+    if (el.id) return `#${CSS.escape(el.id)}`;
+    const attr = [...el.attributes].find((a) => a.name.startsWith('data-'));
+    return attr ? `[${attr.name}="${CSS.escape(attr.value)}"]` : null;
+  }
+
+  function paintDevices() {
+    const panel = $('#devPanel');
+    const section = S.settingsSection;
+    if (!panel || S.route.name !== 'settings' || !DEVICE_SECTIONS.includes(section)) return;
+    const key = focusKey(document.activeElement);
+    panel.innerHTML = ({ sound: soundHtml, wifi: wifiHtml, bluetooth: bluetoothHtml })[section]();
+    ({ sound: bindSound, wifi: bindWifi, bluetooth: bindBluetooth })[section]();
+    if (key) $(key, panel)?.focus({ preventScroll: true });
+  }
+
+  /** État relu pour la section [section] ([fetch] : appel au processus principal), puis affiché. */
+  async function loadDevices(section, fetch) {
+    try {
+      S.devices[section] = await fetch();
+      S.devices.error = null;
+    } catch (err) {
+      S.devices.error = err.message;
+    }
+    paintDevices();
+  }
+
+  const devLoading = () => `<div class="set-card"><p class="muted">${esc(S.devices.error || t('app.loading'))}</p></div>`;
+
+  // ---- Son ----
+  function soundHtml() {
+    const s = S.devices.sound;
+    if (!s) return devLoading();
+    return `<div class="set-card rows">
+        ${settingRow(t('dev.volume'), '', `<div class="dev-volume"><input type="range" id="volRange" min="0" max="100" step="1" value="${s.volume}" aria-label="${esc(t('dev.volume'))}"><span id="volValue">${esc(s.muted ? t('dev.muted') : `${s.volume} %`)}</span></div>`)}
+        ${settingRow(t('dev.mute'), t('dev.muteHint'), switchHtml('muteSwitch', s.muted, t('dev.mute')))}
+      </div>
+      <h2 class="set-sub">${esc(t('dev.output'))}</h2>
+      <div class="set-card rows">${s.outputs.map((o) => `<button class="set-row dev-choice${o.default ? ' on' : ''}" role="radio" aria-checked="${o.default}" data-output="${esc(o.id)}">
+          <span class="ring"></span><span class="grow"><span class="name">${esc(o.name)}</span></span>${o.default ? `<span class="tag">${esc(t('dev.current'))}</span>` : ''}
+        </button>`).join('')}</div>`;
+  }
+
+  let volumeTimer = 0;
+  function bindSound() {
+    const range = $('#volRange');
+    if (!range) return;
+    const label = () => {
+      $('#volValue').textContent = S.devices.sound.muted && Number(range.value) === 0 ? t('dev.muted') : `${range.value} %`;
+    };
+    // Volume appliqué pendant le glissement (au plus toutes les 80 ms), sans réafficher le curseur.
+    range.addEventListener('input', () => {
+      label();
+      clearTimeout(volumeTimer);
+      volumeTimer = setTimeout(async () => {
+        try {
+          S.devices.sound = await call(rc.sound.setVolume, Number(range.value));
+          $('#muteSwitch')?.setAttribute('aria-checked', String(S.devices.sound.muted));
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+        }
+      }, 80);
+    });
+    $('#muteSwitch').onclick = async (e) => {
+      const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+      try {
+        S.devices.sound = await call(rc.sound.setMute, on);
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+      }
+      paintDevices();
+    };
+    for (const el of $$('[data-output]')) {
+      el.onclick = async () => {
+        if (el.classList.contains('on')) return;
+        try {
+          S.devices.sound = await call(rc.sound.setOutput, el.dataset.output);
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+        }
+        paintDevices();
+      };
+    }
+  }
+
+  // ---- Wi-Fi ----
+  /** Force du signal en 4 barres. */
+  const wifiBars = (signal) => {
+    const level = signal >= 75 ? 4 : signal >= 50 ? 3 : signal >= 25 ? 2 : 1;
+    return `<span class="wifi-bars" aria-hidden="true">${[1, 2, 3, 4].map((i) => `<i class="${i <= level ? 'on' : ''}"></i>`).join('')}</span>`;
+  };
+
+  function wifiHtml() {
+    const w = S.devices.wifi;
+    if (!w) return devLoading();
+    if (!w.available) return `<div class="set-card"><p class="muted">${esc(t('dev.noWifi'))}</p></div>`;
+    const busy = S.devices.busy;
+    const current = w.networks.find((n) => n.connected);
+    const scan = `<button class="btn" id="wifiScan"${busy.scan ? ' disabled' : ''}>${esc(busy.scan ? t('dev.searching') : t('dev.refresh'))}</button>`;
+    const row = (n) => {
+      const working = busy.wifi === n.ssid;
+      const actions = working ? `<span class="muted">${esc(t('dev.connecting'))}</span>`
+        : n.connected ? `<button class="btn" data-wifi-disconnect="${esc(n.ssid)}">${esc(t('dev.disconnect'))}</button>`
+        : `${n.supported ? `<button class="btn primary" data-wifi-connect="${esc(n.ssid)}">${esc(t('dev.connect'))}</button>` : ''}${n.saved ? `<button class="btn" data-wifi-forget="${esc(n.profile || n.ssid)}">${esc(t('dev.forget'))}</button>` : ''}`;
+      const hint = [n.connected && t('dev.connected'), !n.connected && n.saved && t('dev.saved'), n.secured ? t('dev.secured') : t('dev.open'), !n.supported && t('dev.enterprise')].filter(Boolean).join(' · ');
+      return `<div class="set-row">${wifiBars(n.signal)}<div class="grow"><span class="name">${esc(n.ssid)}</span><span class="hint">${esc(hint)}</span></div><div class="line">${actions}</div></div>`;
+    };
+    return `<div class="set-card rows">${settingRow(current ? t('dev.connectedTo', { name: current.ssid }) : t('dev.notConnected'), t('dev.wifiHint'), scan)}</div>
+      <h2 class="set-sub">${esc(t('dev.networks'))}</h2>
+      ${w.networks.length ? `<div class="set-card rows">${w.networks.map(row).join('')}</div>` : `<p class="set-hint">${esc(w.locationHint ? t('dev.locationHint') : t('dev.noNetwork'))}</p>`}`;
+  }
+
+  async function wifiScan() {
+    S.devices.busy.scan = true;
+    paintDevices();
+    await loadDevices('wifi', () => call(rc.wifi.state, true));
+    S.devices.busy.scan = false;
+    paintDevices();
+  }
+
+  async function wifiConnect(ssid, password = null) {
+    S.devices.busy.wifi = ssid;
+    paintDevices();
+    try {
+      const r = await call(rc.wifi.connect, ssid, password);
+      toast(t(r.connected ? 'dev.wifiConnected' : 'dev.wifiFailed', { name: ssid }), r.connected ? {} : { type: 'error' });
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+    }
+    S.devices.busy.wifi = null;
+    await loadDevices('wifi', () => call(rc.wifi.state, false));
+  }
+
+  /** Mot de passe d'un nouveau réseau (clavier virtuel en mode console) ; Entrée valide. */
+  function askWifiPassword(ssid) {
+    const root = modal({
+      title: t('dev.wifiPassword', { name: ssid }),
+      body: `<label class="set-field">${esc(t('dev.password'))}<input type="password" id="wifiPass" autocomplete="off"></label>`,
+      buttons: [
+        { label: t('app.cancel'), kind: 'ghost' },
+        {
+          label: t('dev.connect'),
+          kind: 'primary',
+          keepOpen: true,
+          onClick: (close) => {
+            const pass = $('#wifiPass', root).value;
+            if (!pass) return $('#wifiPass', root).focus();
+            close();
+            wifiConnect(ssid, pass);
+          },
+        },
+      ],
+    });
+    const input = $('#wifiPass', root);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') $('.foot .btn.primary', root)?.click();
+    });
+    input.focus();
+  }
+
+  function bindWifi() {
+    $('#wifiScan')?.addEventListener('click', wifiScan);
+    for (const el of $$('[data-wifi-connect]')) {
+      el.onclick = () => {
+        const n = S.devices.wifi.networks.find((x) => x.ssid === el.dataset.wifiConnect);
+        if (n && n.secured && !n.saved) askWifiPassword(n.ssid);
+        else wifiConnect(el.dataset.wifiConnect);
+      };
+    }
+    for (const el of $$('[data-wifi-disconnect]')) {
+      el.onclick = async () => {
+        await call(rc.wifi.disconnect).catch((err) => toast(err.message, { type: 'error' }));
+        await loadDevices('wifi', () => call(rc.wifi.state, false));
+      };
+    }
+    for (const el of $$('[data-wifi-forget]')) {
+      el.onclick = async () => {
+        await call(rc.wifi.forget, el.dataset.wifiForget).catch((err) => toast(err.message, { type: 'error' }));
+        await loadDevices('wifi', () => call(rc.wifi.state, false));
+      };
+    }
+  }
+
+  // ---- Bluetooth ----
+  const btKind = (kind) => t(`dev.bt.${['peripheral', 'audio', 'phone', 'computer', 'le'].includes(kind) ? kind : 'other'}`);
+
+  function bluetoothHtml() {
+    const b = S.devices.bluetooth;
+    if (!b) return devLoading();
+    if (b.radio === 'none') return `<div class="set-card"><p class="muted">${esc(t('dev.noBluetooth'))}</p></div>`;
+    const busy = S.devices.busy;
+    const on = b.radio === 'on';
+    const found = (S.devices.btFound || []).filter((d) => !b.paired.some((p) => p.id === d.id));
+    const deviceRow = (d, action) => `<div class="set-row"><span class="dev-icon">${icon(d.kind === 'peripheral' ? 'pad' : 'cast', 22)}</span>
+      <div class="grow"><span class="name">${esc(d.name)}</span><span class="hint">${esc([btKind(d.kind), action === 'unpair' && (d.connected ? t('dev.connected') : t('dev.notConnectedShort'))].filter(Boolean).join(' · '))}</span></div>
+      ${busy.bt === d.id ? `<span class="muted">${esc(t(action === 'pair' ? 'dev.pairing' : 'dev.removing'))}</span>`
+        : action === 'pair' ? `<button class="btn primary" data-bt-pair="${esc(d.id)}">${esc(t('dev.pair'))}</button>`
+        : `<button class="btn" data-bt-unpair="${esc(d.id)}">${esc(t('dev.unpair'))}</button>`}
+    </div>`;
+    return `<div class="set-card rows">${settingRow(t('dev.btRadio'), t('dev.btRadioHint'), switchHtml('btRadio', on, t('dev.btRadio')))}</div>
+      ${on ? `<h2 class="set-sub">${esc(t('dev.paired'))}</h2>
+      ${b.paired.length ? `<div class="set-card rows">${b.paired.map((d) => deviceRow(d, 'unpair')).join('')}</div>` : `<p class="set-hint">${esc(t('dev.noPaired'))}</p>`}
+      <h2 class="set-sub">${esc(t('dev.addDevice'))}</h2>
+      <div class="set-card rows">${settingRow(busy.btScan ? t('dev.btSearching') : t('dev.btSearch'), t('dev.btSearchHint'), `<button class="btn primary" id="btScan"${busy.btScan ? ' disabled' : ''}>${esc(busy.btScan ? t('dev.searching') : t('dev.search'))}</button>`)}
+        ${found.map((d) => deviceRow(d, 'pair')).join('')}</div>
+      ${S.devices.btFound && !found.length && !busy.btScan ? `<p class="set-hint">${esc(t('dev.btNothing'))}</p>` : ''}` : ''}`;
+  }
+
+  function bindBluetooth() {
+    $('#btRadio')?.addEventListener('click', async (e) => {
+      const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+      await loadDevices('bluetooth', () => call(rc.bluetooth.setRadio, on));
+      if (S.devices.error) toast(S.devices.error, { type: 'error' });
+    });
+    $('#btScan')?.addEventListener('click', async () => {
+      S.devices.busy.btScan = true;
+      paintDevices();
+      try {
+        S.devices.btFound = await call(rc.bluetooth.scan);
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+      }
+      S.devices.busy.btScan = false;
+      paintDevices();
+    });
+    for (const el of $$('[data-bt-pair]')) {
+      el.onclick = async () => {
+        const id = el.dataset.btPair;
+        const name = S.devices.btFound?.find((d) => d.id === id)?.name || '';
+        S.devices.busy.bt = id;
+        paintDevices();
+        try {
+          const r = await call(rc.bluetooth.pair, id);
+          toast(t(r.paired ? 'dev.paired1' : 'dev.pairFailed', { name }), r.paired ? {} : { type: 'error' });
+          if (r.paired) S.devices.btFound = S.devices.btFound.filter((d) => d.id !== id);
+        } catch (err) {
+          toast(err.message, { type: 'error' });
+        }
+        S.devices.busy.bt = null;
+        await loadDevices('bluetooth', () => call(rc.bluetooth.state));
+      };
+    }
+    for (const el of $$('[data-bt-unpair]')) {
+      el.onclick = async () => {
+        S.devices.busy.bt = el.dataset.btUnpair;
+        paintDevices();
+        await loadDevices('bluetooth', () => call(rc.bluetooth.unpair, el.dataset.btUnpair));
+        S.devices.busy.bt = null;
+        if (S.devices.error) toast(S.devices.error, { type: 'error' });
+        paintDevices();
+      };
+    }
   }
 
   // ---------------------------------------------------------------------------

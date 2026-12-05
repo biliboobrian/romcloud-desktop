@@ -152,6 +152,9 @@
     app: { version: call('app:version') },
     shellMode: { state: call('shellMode:state'), setEnabled: call('shellMode:setEnabled'), status: call('shellMode:status'), power: call('shellMode:power'), onUpdate: on('shellMode:update'), onMenu: on('shellMode:menu') },
     winUpdate: { status: call('winUpdate:status'), install: call('winUpdate:install') },
+    sound: { state: call('sound:state'), setVolume: call('sound:setVolume'), setMute: call('sound:setMute'), setOutput: call('sound:setOutput') },
+    wifi: { state: call('wifi:state'), connect: call('wifi:connect'), disconnect: call('wifi:disconnect'), forget: call('wifi:forget') },
+    bluetooth: { state: call('bluetooth:state'), setRadio: call('bluetooth:setRadio'), scan: call('bluetooth:scan'), pair: call('bluetooth:pair'), unpair: call('bluetooth:unpair') },
     shortcut: { create: call('shortcut:create'), exists: call('shortcut:exists'), remove: call('shortcut:remove'), pending: call('shortcut:pending'), onPlay: on('shortcut:play') },
     player: { resetCore: call('player:resetCore'), onCrash: on('player:crashed') },
     account: {

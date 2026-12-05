@@ -234,6 +234,20 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
             crate::shell_mode::power(&str_arg(a, 0))?;
             Value::Null
         }
+        // Son, Wi-Fi et Bluetooth du PC, depuis les paramètres du mode console.
+        "sound:state" => crate::sound::state().await?,
+        "sound:setVolume" => crate::sound::set_volume(arg(a, 0).as_f64().unwrap_or(0.0)).await?,
+        "sound:setMute" => crate::sound::set_mute(arg(a, 0).as_bool().unwrap_or(false)).await?,
+        "sound:setOutput" => crate::sound::set_output(str_arg(a, 0)).await?,
+        "wifi:state" => crate::wifi::state(arg(a, 0).as_bool().unwrap_or(false)).await?,
+        "wifi:connect" => crate::wifi::connect(str_arg(a, 0), arg(a, 1).as_str().map(String::from)).await?,
+        "wifi:disconnect" => crate::wifi::disconnect().await?,
+        "wifi:forget" => crate::wifi::forget(str_arg(a, 0)).await?,
+        "bluetooth:state" => crate::bluetooth::state().await?,
+        "bluetooth:setRadio" => crate::bluetooth::set_radio(arg(a, 0).as_bool().unwrap_or(true)).await?,
+        "bluetooth:scan" => crate::bluetooth::scan().await?,
+        "bluetooth:pair" => crate::bluetooth::pair(str_arg(a, 0)).await?,
+        "bluetooth:unpair" => crate::bluetooth::unpair(str_arg(a, 0)).await?,
         // Mise à jour de Windows, depuis les paramètres du mode console (voir win_update.rs).
         "winUpdate:status" => crate::win_update::status(arg(a, 0).as_bool().unwrap_or(true)).await?,
         "winUpdate:install" => crate::win_update::install().await?,

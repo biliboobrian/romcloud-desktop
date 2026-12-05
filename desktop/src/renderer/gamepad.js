@@ -148,6 +148,14 @@
         }
         return;
       }
+      // Curseur (volume…) : gauche / droite changent sa valeur de 5.
+      if (current?.matches('input[type=range]') && (dir === 'left' || dir === 'right')) {
+        if (dir === 'right') current.stepUp(5);
+        else current.stepDown(5);
+        current.dispatchEvent(new Event('input', { bubbles: true }));
+        current.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
       const list = candidates();
       if (!current || !list.some((c) => c.el === current)) {
         // Rien de sélectionné (nouvel écran) : l'élément le plus proche du précédent, sinon le premier du contenu.
@@ -160,6 +168,16 @@
       if (dir === 'down' && current.closest('.topbar')) {
         const first = list.find((c) => c.el.matches('.carousel.home .row [data-card], .carousel.home .row [data-system]'));
         if (first) return focus(first.el);
+      }
+      // Carrousel, haut / bas : la rangée voisine (son premier élément, voir rowStart), même si rien
+      // n'y est en face (rangée plus courte) ; au-dessus de la première rangée seulement, la bannière
+      // et la barre du haut.
+      const row = (dir === 'up' || dir === 'down') && current.closest('.carousel .row');
+      if (row) {
+        const rows = [...document.querySelectorAll('.carousel .row')].filter((r) => list.some((c) => r.contains(c.el)));
+        const next = rows[rows.indexOf(row) + (dir === 'down' ? 1 : -1)];
+        const target = next && list.find((c) => next.contains(c.el));
+        if (target) return focus(rowStart(current, target.el));
       }
       const from = current.getBoundingClientRect();
       const others = list.filter((c) => c.el !== current);

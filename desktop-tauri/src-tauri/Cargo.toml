@@ -45,6 +45,29 @@ urlencoding = "2"
 # Archives .7z de RPCS3 (PlayStation 3 du moteur intÃ©grÃ©, voir managed.rs).
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["util"] }
 
+# Son, Wi-Fi et Bluetooth du mode console (Core Audio, API WLAN, WinRT Windows.Devices) : même
+# version que celle de Tauri, rien de plus à télécharger.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_Ndis",
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+] }
+# Interface COM IPolicyConfig (sortie audio par défaut) déclarée avec la macro « interface ».
+windows-core = "0.62"
+
 [dev-dependencies]
 # Tests : archives xz écrites comme celles du serveur.
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }

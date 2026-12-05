@@ -5,6 +5,7 @@
 
 mod account;
 mod api;
+mod bluetooth;
 mod builtin;
 mod cast;
 mod catalog;
@@ -32,11 +33,13 @@ mod screencast;
 mod settings;
 mod shell_mode;
 mod shortcuts;
+mod sound;
 mod states;
 mod storage;
 mod title_bar;
 mod updater;
 mod vita3k;
+mod wifi;
 mod win_update;
 
 use tauri::webview::NewWindowResponse;

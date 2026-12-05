@@ -3064,6 +3064,8 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "urlencoding",
+ "windows",
+ "windows-core",
  "zip",
 ]
 
