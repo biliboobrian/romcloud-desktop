@@ -173,7 +173,7 @@ fn spawn_detached(exe: &str, args: &[String], game: Option<Value>) -> Result<()>
     };
     paths::allow_foreground(child.id());
     let started = paths::now_ms();
-    game_started();
+    game_started(child.id());
     tauri::async_runtime::spawn(async move {
         let _ = child.wait().await;
         game_exited(&game.as_ref().map(|g| g["id"].clone()).unwrap_or(Value::Null));
@@ -468,7 +468,8 @@ pub fn describe(system: &Value, game: &Value) -> Value {
 static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Jeu lancé : compté jusqu'à sa fermeture ([game_exited]).
-pub fn game_started() {
+pub fn game_started(pid: Option<u32>) {
+    crate::console::track(pid);
     RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 

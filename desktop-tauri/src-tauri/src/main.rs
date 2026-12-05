@@ -5,12 +5,15 @@
 
 mod account;
 mod api;
+mod autologon;
 mod bluetooth;
 mod builtin;
 mod cast;
 mod catalog;
 mod connectivity;
+mod console;
 mod cores;
+mod display;
 mod downloads;
 mod emulator_config;
 mod emulator_files;
@@ -18,6 +21,7 @@ mod emulator_updates;
 mod error;
 mod folders;
 mod events;
+mod files;
 mod ipc;
 mod keyboard;
 mod launcher;
@@ -46,6 +50,11 @@ use tauri::webview::NewWindowResponse;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn main() {
+    // Relance en administrateur pour l'ouverture de session automatique : quelques écritures, puis fin
+    // (avant Tauri, dont l'instance unique renverrait sinon vers la fenêtre déjà ouverte).
+    if let Some(code) = autologon::helper_main(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         // Une seule fenêtre : un second lancement ramène la première au premier plan (raccourci d'un
         // jeu sur le bureau : le jeu est lancé).
@@ -81,6 +90,8 @@ fn main() {
             account::install_panic_hook();
             // Jeu à plusieurs : annonce de ce PC et appareils RomCloud du réseau local.
             netplay::start();
+            // Manettes lues pendant les jeux (menu du jeu), fenêtres des autres programmes.
+            console::start();
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
             // Développement : outils de débogage de WebView2 sur le port ROMCLOUD_DEBUG_PORT (arguments
             // par défaut de Tauri conservés).

@@ -575,7 +575,7 @@ pub async fn launch(app: &'static App, game: &Value, file: &str, extras: &[PathB
     paths::allow_foreground(child.id());
     let started = paths::now_ms();
     let game_id = game.get("id").cloned().unwrap_or(Value::Null);
-    crate::launcher::game_started();
+    crate::launcher::game_started(child.id());
     tauri::async_runtime::spawn(async move {
         let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(0);
         crate::launcher::game_exited(&game_id);

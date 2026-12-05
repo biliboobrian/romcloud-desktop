@@ -422,7 +422,7 @@ pub async fn launch(system: &Value, game: &Value, file: &str, core: &str, resume
     paths::allow_foreground(child.id());
     let started = paths::now_ms();
     let (system, game, core) = (system.clone(), game.clone(), core.to_string());
-    crate::launcher::game_started();
+    crate::launcher::game_started(child.id());
     tauri::async_runtime::spawn(async move {
         let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(0);
         crate::netplay::player_exited();

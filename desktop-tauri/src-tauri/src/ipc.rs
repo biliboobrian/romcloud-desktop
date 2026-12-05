@@ -249,6 +249,28 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         "bluetooth:pair" => crate::bluetooth::pair(str_arg(a, 0)).await?,
         "bluetooth:unpair" => crate::bluetooth::unpair(str_arg(a, 0)).await?,
         // Mise à jour de Windows, depuis les paramètres du mode console (voir win_update.rs).
+        // Écrans, ouverture de session automatique, fenêtres et menu du jeu (mode console).
+        "display:state" => crate::display::state().await?,
+        "display:setMode" => crate::display::set_mode(arg(a, 0)).await?,
+        "display:revert" => crate::display::revert(str_arg(a, 0)).await?,
+        "display:setPrimary" => crate::display::set_primary(str_arg(a, 0)).await?,
+        "display:setScale" => crate::display::set_scale(str_arg(a, 0), arg(a, 1).as_u64().unwrap_or(100) as u32).await?,
+        "display:setTopology" => crate::display::set_topology(str_arg(a, 0)).await?,
+        "autologon:state" => crate::autologon::state(),
+        "autologon:enable" => crate::autologon::enable(str_arg(a, 0)).await?,
+        "autologon:disable" => crate::autologon::disable().await?,
+        "console:windows" => crate::console::windows(),
+        "console:focusWindow" => crate::console::focus_window(arg(a, 0).as_i64().unwrap_or(0))?,
+        "console:closeWindow" => {
+            let id = arg(a, 0).as_i64().unwrap_or(0);
+            tokio::task::spawn_blocking(move || crate::console::close_window(id)).await.map_err(|e| AppError::msg(e.to_string()))??
+        }
+        "console:resumeGame" => crate::console::resume_game()?,
+        "console:quitGame" => crate::console::quit_game()?,
+        "files:list" => {
+            let path = str_arg(a, 0);
+            tokio::task::spawn_blocking(move || crate::files::list(&path)).await.map_err(|e| AppError::msg(e.to_string()))??
+        }
         "winUpdate:status" => crate::win_update::status(arg(a, 0).as_bool().unwrap_or(true)).await?,
         "winUpdate:install" => crate::win_update::install().await?,
         "app:version" => json!(account::version()),

@@ -55,7 +55,7 @@
     // Mode console : RomCloud à la place du bureau Windows (choisi pour ce compte ; actif dans cette session).
     shell: { available: false, enabled: false, active: false, other: null },
     winUpdate: { data: null, searching: false, installing: false, error: null, timer: 0 }, // Mise à jour Windows (mode console)
-    devices: { sound: null, wifi: null, bluetooth: null, btFound: null, busy: {}, error: null }, // Son, Wi-Fi, Bluetooth (mode console)
+    devices: { sound: null, wifi: null, bluetooth: null, screens: null, btFound: null, busy: {}, error: null }, // Son, Wi-Fi, Bluetooth (mode console)
   };
 
   // ---------------------------------------------------------------------------
@@ -95,6 +95,9 @@
     sleep: 'M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z',
     logout: 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z',
     desktop: 'M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z',
+    file: 'M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z',
+    drive: 'M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z',
+    windows: 'M3 5H1v16c0 1.1.9 2 2 2h16v-2H3V5zm18-4H7c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 16H7V3h14v14z',
     pad: 'M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm4-3a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z',
   };
   const icon = (name, size = 20) => `<svg class="icon" viewBox="0 0 24 24" style="width:${size}px;height:${size}px"><path d="${ICONS[name]}"/></svg>`;
@@ -278,7 +281,10 @@
   // ---------------------------------------------------------------------------
 
   function go(route, { replace = false } = {}) {
-    if (!replace) S.history.push(S.route);
+    if (!replace) {
+      S.route.focus = focusMemo();
+      S.history.push(S.route);
+    }
     S.route = route;
     render();
   }
@@ -288,6 +294,7 @@
     if (lobbyLocked() && S.route.name === 'lobby') return;
     S.route = S.history.pop() || { name: 'home' };
     render();
+    restoreFocus(S.route.focus);
   }
 
   /** Accueil ou systèmes choisi dans la barre du haut : écran racine, historique vidé. */
@@ -317,6 +324,7 @@
     if (lobbyLocked() || $('#setupRoot').innerHTML) return;
     const from = currentTab();
     if (!from) return;
+    tabFocus[from] = focusMemo() || tabFocus[from];
     const tabs = PAD_TABS.filter((id) => id !== 'lobby' || S.account.signedIn);
     const i = tabs.indexOf(from);
     const to = tabs[(i < 0 ? 0 : i + step + tabs.length) % tabs.length];
@@ -333,7 +341,11 @@
       S.history = [];
       go({ name: 'settings' }, { replace: true });
     } else goRoot(to);
+    if (to !== 'lobby' && to !== 'profile') restoreFocus(tabFocus[to]);
   }
+
+  /** Élément quitté sur chaque onglet (L / R y ramène). */
+  const tabFocus = {};
 
   function goRoot(name) {
     S.history = [];
@@ -1148,6 +1160,8 @@
    * Pas si le focus est déjà ailleurs dans la page (champ de recherche, bouton de la barre du haut).
    */
   function focusShownCard(card = $('#main .game-card.selected, #main .system-card.selected')) {
+    // Retour sur l'écran : l'élément qu'on y avait quitté plutôt que la carte de la bannière.
+    if (applyPendingFocus() || pendingFocus) return;
     const active = document.activeElement;
     if (!card || (active && active !== document.body && active.isConnected)) return;
     if (!card.hasAttribute('tabindex')) card.tabIndex = -1;
@@ -2480,7 +2494,7 @@
       ],
     });
     $('#emuInstallBrowse', root).onclick = async () => {
-      const dir = await call(rc.dialog.pickFolder);
+      const dir = await pickPath({ folder: true });
       if (dir) $('#emuInstallDir', root).value = dir;
     };
   }
@@ -2504,7 +2518,7 @@
   /** Choix manuel de l'exécutable d'un émulateur. */
   async function locateEmulator(emu) {
     // Émulateur indiqué par son dossier (Eden : eden.exe et eden-cli.exe) ; sinon son exécutable.
-    const file = emu.folder ? await call(rc.dialog.pickFolder) : await call(rc.dialog.pickFile, [{ name: emu.name, extensions: ['exe'] }]);
+    const file = await pickPath({ folder: Boolean(emu.folder), filters: [{ name: emu.name, extensions: ['exe'] }] });
     if (!file) return false;
     try {
       await call(rc.emulators.setPath, emu.id, file);
@@ -4063,7 +4077,7 @@
   }
 
   // Sections des paramètres (colonne de gauche) ; Mode console seulement là où il est possible.
-  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'console', 'sound', 'wifi', 'bluetooth', 'winupdate', 'about'];
+  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'console', 'sound', 'wifi', 'bluetooth', 'screens', 'winupdate', 'about'];
 
   /** Interrupteur (rôle switch) : piste colorée et pastille à droite quand il est actif. */
   const switchHtml = (id, on, label, disabled = false) => `<button class="switch" role="switch" id="${id}" aria-checked="${on}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}><span></span></button>`;
@@ -4149,6 +4163,7 @@
       sound: '<div id="devPanel"></div>',
       wifi: '<div id="devPanel"></div>',
       bluetooth: '<div id="devPanel"></div>',
+      screens: '<div id="devPanel"></div>',
       about: `<div class="set-card rows">
           ${settingRow(t('settings.versionShort', { v: version }), t('settings.versionHint'), '')}
           ${settingRow(t('report.section'), t('report.hint'), `<button class="btn" id="reportBtn">${esc(t('report.send'))}</button>`)}
@@ -4210,7 +4225,7 @@
       fillSettingsStorage();
       // Nouveau dossier enregistré tout de suite (les fichiers déjà présents ne sont pas déplacés).
       $('#rootBrowse').onclick = async () => {
-        const dir = await call(rc.dialog.pickFolder);
+        const dir = await pickPath({ folder: true });
         if (!dir) return;
         S.settings = await call(rc.settings.save, { rootDir: dir });
         toast(t('settings.saved'));
@@ -4239,6 +4254,10 @@
       paintDevices();
       loadDevices('bluetooth', () => call(rc.bluetooth.state));
     }
+    if (section === 'screens') {
+      paintDevices();
+      loadDevices('screens', () => call(rc.display.state));
+    }
     if (section === 'winupdate') {
       bindWinUpdate();
       if (!S.winUpdate.data && !S.winUpdate.searching) refreshWinUpdate(true);
@@ -4250,7 +4269,7 @@
   // Son, Wi-Fi et Bluetooth du PC (paramètres du mode console, où le bureau de Windows n'est pas là)
   // ---------------------------------------------------------------------------
 
-  const DEVICE_SECTIONS = ['sound', 'wifi', 'bluetooth'];
+  const DEVICE_SECTIONS = ['sound', 'wifi', 'bluetooth', 'screens'];
 
   /** Élément retrouvé après un nouvel affichage du panneau : son id, sinon son premier attribut data-. */
   function focusKey(el) {
@@ -4265,8 +4284,8 @@
     const section = S.settingsSection;
     if (!panel || S.route.name !== 'settings' || !DEVICE_SECTIONS.includes(section)) return;
     const key = focusKey(document.activeElement);
-    panel.innerHTML = ({ sound: soundHtml, wifi: wifiHtml, bluetooth: bluetoothHtml })[section]();
-    ({ sound: bindSound, wifi: bindWifi, bluetooth: bindBluetooth })[section]();
+    panel.innerHTML = ({ sound: soundHtml, wifi: wifiHtml, bluetooth: bluetoothHtml, screens: screensHtml })[section]();
+    ({ sound: bindSound, wifi: bindWifi, bluetooth: bindBluetooth, screens: bindScreens })[section]();
     if (key) $(key, panel)?.focus({ preventScroll: true });
   }
 
@@ -4799,8 +4818,17 @@
     consoleTimers.push(setInterval(paintConsoleStatus, 10_000), setInterval(refreshPower, 60_000));
   }
 
+  let batteryWarned = 100;
   async function refreshPower() {
     power = await call(rc.shellMode.status).catch(() => power);
+    // Batterie faible (20 %, puis 10 %) : prévenu une fois par seuil, jusqu'au prochain branchement.
+    if (power.battery != null && !power.charging) {
+      const level = [10, 20].find((n) => power.battery <= n && batteryWarned > n);
+      if (level) {
+        batteryWarned = level;
+        toast(t('shell.batteryLow', { n: power.battery }), { type: 'error', duration: 12000 });
+      }
+    } else batteryWarned = 100;
     paintConsoleStatus();
   }
 
@@ -4816,6 +4844,7 @@
   }
 
   const POWER_ITEMS = [
+    ['windows', 'windows'],
     ['sleep', 'sleep'],
     ['restart', 'refresh'],
     ['shutdown', 'power'],
@@ -4835,6 +4864,7 @@
     for (const el of $$('[data-power]', root)) {
       el.onclick = async () => {
         root.innerHTML = '';
+        if (el.dataset.power === 'windows') return openWindows();
         try {
           await call(rc.shellMode.power, el.dataset.power);
         } catch (err) {
@@ -4874,10 +4904,12 @@
     const other = S.shell.other ? `<p class="bad">${esc(t('shell.errors.other', { program: S.shell.other }))}</p>` : '';
     return `<div class="set-card rows">${settingRow(t('shell.enableShort'), t('shell.enableHint'), switchHtml('shellMode', Boolean(S.shell.enabled), t('shell.enableShort'), Boolean(S.shell.other)))}</div>
       <div class="set-note">${icon('info', 20)}<span>${esc(t('shell.escapeHint'))}</span></div>${other}
-      <p class="set-hint" id="shellNote">${S.shell.enabled !== S.shell.active && !S.shell.other ? esc(t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession')) : ''}</p>`;
+      <p class="set-hint" id="shellNote">${S.shell.enabled !== S.shell.active && !S.shell.other ? esc(t(S.shell.enabled ? 'shell.nextSession' : 'shell.offNextSession')) : ''}</p>
+      ${autologonHtml()}`;
   }
 
   function bindShellSettings() {
+    bindAutologon();
     const box = $('#shellMode');
     if (!box) return;
     box.onclick = async () => {
@@ -4905,6 +4937,460 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Menu du jeu (Guide tenu 1 s, ou Back + Start tenus 2 s, pendant une partie : voir console.rs),
+  // fenêtres des autres programmes, notifications des manettes et de la batterie.
+  // ---------------------------------------------------------------------------
+
+  function openGameMenu({ title, exe } = {}) {
+    const item = (id, ic, kind = '') => `<button class="power-item${kind}" data-gm="${id}">${icon(ic, 26)}<span><strong>${esc(t(`gm.${id}`))}</strong><span class="muted">${esc(t(`gm.${id}Hint`))}</span></span></button>`;
+    const root = modal({
+      title: t('gm.title'),
+      body: `<p class="gm-name">${esc(title || exe || t('gm.unknown'))}</p>
+        <div class="power-list" id="gameMenu">${item('resume', 'play')}${item('quit', 'close', ' danger')}${item('windows', 'windows')}</div>`,
+      buttons: [],
+    });
+    $('[data-gm="resume"]', root).onclick = async () => {
+      root.innerHTML = '';
+      const back = await call(rc.console.resumeGame).catch(() => false);
+      if (!back) toast(t('gm.gone'));
+    };
+    $('[data-gm="quit"]', root).onclick = async () => {
+      root.innerHTML = '';
+      try {
+        const n = await call(rc.console.quitGame);
+        toast(t(n ? 'gm.quitDone' : 'gm.quitNothing'), n ? {} : { type: 'error' });
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+      }
+    };
+    $('[data-gm="windows"]', root).onclick = () => openWindows();
+    $('[data-gm="resume"]', root).focus();
+  }
+
+  /** Fenêtres ouvertes des autres programmes : y revenir ou les fermer. */
+  async function openWindows() {
+    const list = await call(rc.console.windows).catch((err) => {
+      toast(err.message, { type: 'error' });
+      return null;
+    });
+    if (!list) return;
+    const root = modal({ title: t('win.title'), body: '<div class="win-list" id="winList"></div>', buttons: [{ label: t('app.close'), kind: 'ghost' }] });
+    paintWindows(root, list);
+  }
+
+  function paintWindows(root, list) {
+    const box = $('#winList', root);
+    if (!box) return;
+    box.innerHTML = list.length
+      ? list.map((w) => `<div class="win-row">
+          <span class="dev-icon">${icon(w.game ? 'pad' : 'windows', 22)}</span>
+          <div class="grow"><strong>${esc(w.title)}</strong><span class="muted">${esc(w.exe)}</span></div>
+          <button class="btn primary" data-win-show="${w.id}">${esc(t('win.show'))}</button>
+          <button class="btn" data-win-close="${w.id}">${esc(t('win.close'))}</button>
+        </div>`).join('')
+      : `<p class="muted">${esc(t('win.none'))}</p>`;
+    for (const el of $$('[data-win-show]', box)) {
+      el.onclick = () => {
+        root.innerHTML = '';
+        call(rc.console.focusWindow, Number(el.dataset.winShow)).catch((err) => toast(err.message, { type: 'error' }));
+      };
+    }
+    for (const el of $$('[data-win-close]', box)) {
+      el.onclick = async () => {
+        el.disabled = true;
+        paintWindows(root, await call(rc.console.closeWindow, Number(el.dataset.winClose)).catch(() => list));
+      };
+    }
+    ($('[data-win-show]', box) || $('.foot .btn', root))?.focus();
+  }
+
+  rc.console.onGameMenu((info) => openGameMenu(info));
+  rc.console.onWindowAppeared(({ id, title }) => toast(t('win.appeared', { title }), { action: t('win.show'), onAction: () => call(rc.console.focusWindow, id).catch(() => {}), duration: 10000 }));
+  rc.console.onPad(({ index, connected }) => {
+    if (S.shell.active) toast(t(connected ? 'pad.joined' : 'pad.left', { n: index + 1 }));
+  });
+  rc.console.onPadBattery(({ index, level }) => toast(t(level === 'empty' ? 'pad.batteryEmpty' : 'pad.batteryLow', { n: index + 1 }), { type: 'error', duration: 10000 }));
+
+  // ---------------------------------------------------------------------------
+  // Ouverture de session automatique (section Mode console ; voir autologon.rs)
+  // ---------------------------------------------------------------------------
+
+  function autologonHtml() {
+    const a = S.autologon;
+    const hint = a?.other ? t('autologon.other', { user: a.other }) : t('autologon.hint', { user: a?.user || '…' });
+    return `<h2 class="set-sub">${esc(t('autologon.title'))}</h2>
+      <div class="set-card rows">${settingRow(t('autologon.enable'), hint, switchHtml('autologonSwitch', Boolean(a?.enabled), t('autologon.enable'), !a || S.autologonBusy))}</div>
+      <p class="set-hint">${esc(t('autologon.note'))}</p>`;
+  }
+
+  function bindAutologon() {
+    if (!S.autologon) {
+      call(rc.autologon.state).then((a) => {
+        S.autologon = a;
+        if (S.route.name === 'settings' && S.settingsSection === 'console') renderSettings();
+      }).catch(() => {});
+      return;
+    }
+    const box = $('#autologonSwitch');
+    if (!box) return;
+    box.onclick = async () => {
+      if (!S.autologon.enabled) return askAutologonPassword();
+      S.autologonBusy = true;
+      renderSettings();
+      try {
+        S.autologon = await call(rc.autologon.disable);
+        toast(t('autologon.removed'));
+      } catch (err) {
+        toast(err.message, { type: 'error' });
+      }
+      S.autologonBusy = false;
+      if (S.route.name === 'settings') renderSettings().then(() => $('#autologonSwitch')?.focus());
+    };
+  }
+
+  function askAutologonPassword() {
+    const root = modal({
+      title: t('autologon.passwordTitle'),
+      body: `<p>${esc(t('autologon.passwordText', { user: S.autologon.user }))}</p>
+        <label class="set-field">${esc(t('dev.password'))}<input type="password" id="autologonPass" autocomplete="off"></label>
+        <p class="muted small" id="autologonStatus"></p>`,
+      buttons: [
+        { label: t('app.cancel'), kind: 'ghost' },
+        {
+          label: t('autologon.confirm'),
+          kind: 'primary',
+          keepOpen: true,
+          onClick: async (close) => {
+            const input = $('#autologonPass', root);
+            const btn = $('.foot .btn.primary', root);
+            const status = $('#autologonStatus', root);
+            btn.disabled = true;
+            status.className = 'muted small';
+            status.textContent = t('autologon.waiting');
+            try {
+              S.autologon = await call(rc.autologon.enable, input.value);
+              close();
+              toast(t('autologon.done'));
+              if (S.route.name === 'settings') renderSettings().then(() => $('#autologonSwitch')?.focus());
+            } catch (err) {
+              btn.disabled = false;
+              status.className = 'bad small';
+              status.textContent = err.message;
+              input.focus();
+            }
+          },
+        },
+      ],
+    });
+    const input = $('#autologonPass', root);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') $('.foot .btn.primary', root)?.click();
+    });
+    input.focus();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Écrans du PC (section Écrans du mode console ; voir display.rs)
+  // ---------------------------------------------------------------------------
+
+  /** Liste de choix à la manette (une valeur par ligne) : [{ value, label, current, tag }]. */
+  function choiceModal(title, options, onPick) {
+    const root = modal({
+      title,
+      body: `<div class="choice-list">${options.map((o, i) => `<button class="set-row dev-choice${o.current ? ' on' : ''}" role="radio" aria-checked="${Boolean(o.current)}" data-choice="${i}">
+          <span class="ring"></span><span class="grow"><span class="name">${esc(o.label)}</span></span>${o.tag ? `<span class="tag">${esc(o.tag)}</span>` : ''}
+        </button>`).join('')}</div>`,
+      buttons: [{ label: t('app.cancel'), kind: 'ghost' }],
+    });
+    for (const el of $$('[data-choice]', root)) {
+      el.onclick = () => {
+        root.innerHTML = '';
+        const o = options[Number(el.dataset.choice)];
+        if (!o.current) onPick(o.value);
+      };
+    }
+    ($('[data-choice].on', root) || $('[data-choice]', root))?.focus();
+  }
+
+  function screensHtml() {
+    const d = S.devices.screens;
+    if (!d) return devLoading();
+    const many = d.monitors.length > 1;
+    const topologies = [['internal', t('scr.top.internal')], ['clone', t('scr.top.clone')], ['extend', t('scr.top.extend')], ['external', t('scr.top.external')]];
+    const projection = d.connected > 1 ? `<div class="set-card rows">${settingRow(t('scr.projection'), t('scr.projectionHint'), segmentHtml('topology', topologies, d.topology))}</div>` : '';
+    return projection + d.monitors.map((m, i) => `<h2 class="set-sub">${esc(m.name)}${m.primary && many ? ` · ${esc(t('scr.primary'))}` : ''}</h2>
+      <div class="set-card rows">
+        ${settingRow(t('scr.resolution'), '', `<button class="btn" data-scr-res="${i}">${esc(`${m.width} × ${m.height}`)}</button>`)}
+        ${settingRow(t('scr.rate'), '', `<button class="btn" data-scr-rate="${i}">${esc(`${m.hz} Hz`)}</button>`)}
+        ${m.scale ? settingRow(t('scr.scale'), t('scr.scaleHint'), `<button class="btn" data-scr-scale="${i}">${esc(`${m.scale} %`)}</button>`) : ''}
+        ${many && !m.primary ? settingRow(t('scr.makePrimary'), t('scr.makePrimaryHint'), `<button class="btn" data-scr-primary="${i}">${esc(t('scr.makePrimaryShort'))}</button>`) : ''}
+      </div>`).join('');
+  }
+
+  function bindScreens() {
+    const d = S.devices.screens;
+    if (!d) return;
+    const mon = (el, key) => d.monitors[Number(el.dataset[key])];
+    for (const el of $$('[data-scr-res]')) {
+      el.onclick = () => {
+        const m = mon(el, 'scrRes');
+        choiceModal(t('scr.resolution'), m.modes.map((x, i) => ({ value: x, label: `${x.width} × ${x.height}`, current: x.width === m.width && x.height === m.height, tag: i === 0 ? t('scr.max') : '' })),
+          (x) => tryMode(m, x.width, x.height, x.rates.includes(m.hz) ? m.hz : x.rates[0]));
+      };
+    }
+    for (const el of $$('[data-scr-rate]')) {
+      el.onclick = () => {
+        const m = mon(el, 'scrRate');
+        const rates = m.modes.find((x) => x.width === m.width && x.height === m.height)?.rates || [m.hz];
+        choiceModal(t('scr.rate'), rates.map((hz) => ({ value: hz, label: `${hz} Hz`, current: hz === m.hz })), (hz) => tryMode(m, m.width, m.height, hz));
+      };
+    }
+    for (const el of $$('[data-scr-scale]')) {
+      el.onclick = () => {
+        const m = mon(el, 'scrScale');
+        choiceModal(t('scr.scale'), m.scales.map((p) => ({ value: p, label: `${p} %`, current: p === m.scale, tag: p === m.recommended ? t('scr.recommended') : '' })),
+          (p) => screensDo(() => call(rc.display.setScale, m.id, p)));
+      };
+    }
+    for (const el of $$('[data-scr-primary]')) el.onclick = () => screensDo(() => call(rc.display.setPrimary, mon(el, 'scrPrimary').id));
+    for (const el of $$('[data-topology]')) {
+      el.onclick = async () => {
+        const before = d.topology;
+        if (el.dataset.topology === before) return;
+        if (await screensDo(() => call(rc.display.setTopology, el.dataset.topology)) && before) confirmScreen(() => call(rc.display.setTopology, before), null);
+      };
+    }
+  }
+
+  /** Réglage d'écran [fn] puis état affiché ; faux en cas d'échec. */
+  async function screensDo(fn) {
+    try {
+      S.devices.screens = await fn();
+      paintDevices();
+      return true;
+    } catch (err) {
+      toast(err.message, { type: 'error' });
+      return false;
+    }
+  }
+
+  async function tryMode(m, width, height, hz) {
+    if (await screensDo(() => call(rc.display.setMode, { id: m.id, width, height, hz, save: false }))) {
+      confirmScreen(() => call(rc.display.revert, m.id), () => call(rc.display.setMode, { id: m.id, width, height, hz, save: true }));
+    }
+  }
+
+  /**
+   * Nouveau réglage d'écran essayé : gardé sur demande ([keep]), sinon annulé ([undo]) au bout de
+   * 15 s ou si la fenêtre est fermée (écran noir ou illisible : on ne peut pas répondre).
+   */
+  function confirmScreen(undo, keep) {
+    let left = 15;
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      screensDo(ok ? keep || (() => call(rc.display.state)) : undo);
+    };
+    const root = modal({
+      title: t('scr.keepTitle'),
+      body: `<p id="scrCountdown">${esc(t('scr.keepText', { n: left }))}</p>`,
+      buttons: [
+        { label: t('scr.undo'), kind: 'ghost', onClick: () => finish(false) },
+        { label: t('scr.keep'), kind: 'primary', onClick: () => finish(true) },
+      ],
+    });
+    const timer = setInterval(() => {
+      const p = $('#scrCountdown');
+      if (!p) return finish(false);
+      left -= 1;
+      p.textContent = t('scr.keepText', { n: left });
+      if (left <= 0) {
+        root.innerHTML = '';
+        finish(false);
+      }
+    }, 1000);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sélecteur de fichiers et de dossiers dans l'interface (mode console ou manette : la fenêtre de
+  // Windows ne se pilote pas à la manette). B remonte d'un dossier, puis ferme.
+  // ---------------------------------------------------------------------------
+
+  let pickerDir = '';
+
+  /** Chemin choisi (null : annulé). [filters] : [{ name, extensions }] comme la fenêtre de Windows. */
+  function pickPath({ folder = false, filters = [] } = {}) {
+    if (!S.shell.active && !document.body.classList.contains('pad-input')) {
+      return folder ? call(rc.dialog.pickFolder) : call(rc.dialog.pickFile, filters);
+    }
+    const extensions = filters.flatMap((f) => f.extensions || []).map((e) => e.toLowerCase());
+    return new Promise((resolve) => {
+      let done = false;
+      let current = null;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        clearInterval(watch);
+        resolve(value);
+      };
+      const root = modal({ title: t(folder ? 'picker.folder' : 'picker.file'), body: '<div class="picker" id="picker"></div>', buttons: [{ label: t('app.cancel'), kind: 'ghost', onClick: () => finish(null) }] });
+      $('.modal', root).classList.add('picker-modal');
+      // Fenêtre fermée autrement (Échap, B, clic à côté) : annulé.
+      const watch = setInterval(() => {
+        if (!$('#picker')) finish(null);
+      }, 300);
+      const box = $('#picker', root);
+      box.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || !current?.path) return;
+        e.preventDefault();
+        e.stopPropagation();
+        open(current.parent || '');
+      });
+      const label = (e) => (e.kind === 'place' ? t(`picker.place.${e.id}`) : e.kind === 'drive' ? `${e.name || t('picker.drive')} (${e.path.slice(0, 2)})` : e.name);
+      const detail = (e) => (e.kind === 'drive' && e.total ? t('picker.free', { free: formatSize(e.free), total: formatSize(e.total) }) : e.kind === 'file' ? formatSize(e.size) : e.kind === 'place' ? e.path : '');
+      const kindIcon = { place: 'folder', drive: 'drive', dir: 'folder', file: 'file' };
+      const open = async (path) => {
+        let data;
+        try {
+          data = await call(rc.files.list, path);
+        } catch (err) {
+          if (path) return open('');
+          toast(err.message, { type: 'error' });
+          return;
+        }
+        if (!box.isConnected) return;
+        current = data;
+        pickerDir = data.path;
+        const shown = data.entries.filter((e) => e.kind !== 'file' || (!folder && (!extensions.length || extensions.includes(e.name.split('.').pop().toLowerCase()))));
+        box.innerHTML = `<div class="picker-head">
+            ${data.path ? `<button class="btn" id="pickerUp">${icon('back', 18)} ${esc(t('picker.up'))}</button>` : ''}
+            <span class="mono grow">${esc(data.path || t('picker.root'))}</span>
+            ${folder && data.path ? `<button class="btn primary" id="pickerHere">${esc(t('picker.choose'))}</button>` : ''}
+          </div>
+          <div class="picker-list">${shown.map((e, i) => `<button class="picker-item" data-pick="${i}">${icon(kindIcon[e.kind], 22)}<span class="grow">${esc(label(e))}</span><span class="muted">${esc(detail(e))}</span></button>`).join('') || `<p class="muted">${esc(t('picker.empty'))}</p>`}</div>`;
+        $('#pickerUp', box)?.addEventListener('click', () => open(data.parent || ''));
+        $('#pickerHere', box)?.addEventListener('click', () => {
+          root.innerHTML = '';
+          finish(data.path);
+        });
+        for (const el of $$('[data-pick]', box)) {
+          el.onclick = () => {
+            const e = shown[Number(el.dataset.pick)];
+            if (e.kind !== 'file') return open(e.path);
+            root.innerHTML = '';
+            finish(e.path);
+          };
+        }
+        ($('[data-pick]', box) || $('#pickerHere', box) || $('#pickerUp', box))?.focus();
+      };
+      open(pickerDir);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Barre d'aide des boutons de la manette, en bas de l'écran quand la manette sert : boutons utiles
+  // selon l'écran, la fenêtre ouverte et l'élément sélectionné.
+  // ---------------------------------------------------------------------------
+
+  const hintsBar = document.createElement('div');
+  hintsBar.id = 'hints';
+  hintsBar.setAttribute('aria-hidden', 'true');
+  document.body.append(hintsBar);
+  const hintBtn = (b) => `<span class="hint-btn b-${b.toLowerCase()}">${b === 'START' ? '☰' : b}</span>`;
+
+  function hintsFor() {
+    const el = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    if ($('#modalRoot').innerHTML || $('#setupRoot').innerHTML) return [['A', t('hint.select')], ['B', $('#pickerUp') ? t('hint.up') : t('hint.close')]];
+    const list = [];
+    if (el?.closest('[data-card]')) list.push(['A', t('hint.play')], ['X', t('hint.details')]);
+    else if (el?.closest('[data-system]')) list.push(['A', t('hint.open')]);
+    else list.push(['A', t('hint.select')]);
+    if (!rootScreen()) list.push(['B', t('hint.back')]);
+    list.push(['Y', t('hint.search')], ['LB', t('hint.tabs')]);
+    if (S.shell.active) list.push(['START', t('hint.menu')]);
+    return list;
+  }
+
+  let hintsFrame = 0;
+  function paintHints() {
+    cancelAnimationFrame(hintsFrame);
+    hintsFrame = requestAnimationFrame(() => {
+      if (!document.body.classList.contains('pad-input')) return;
+      hintsBar.innerHTML = hintsFor().map(([b, label]) => `<span class="hint">${b === 'LB' ? hintBtn('LB') + hintBtn('RB') : hintBtn(b)}<span>${esc(label)}</span></span>`).join('');
+    });
+  }
+  document.addEventListener('focusin', paintHints);
+  for (const type of ['mousedown', 'keydown']) document.addEventListener(type, () => { pendingFocus = null; }, true);
+  for (const el of [$('#modalRoot'), $('#setupRoot')]) new MutationObserver(paintHints).observe(el, { childList: true });
+  new MutationObserver(paintHints).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+
+  // ---------------------------------------------------------------------------
+  // Mémoire du focus : en revenant sur un écran (retour, onglet L / R), l'élément qu'on y avait
+  // quitté est de nouveau sélectionné (jeu, système, section des paramètres).
+  // ---------------------------------------------------------------------------
+
+  /** Sélecteur de l'élément sélectionné dans la page, pour le retrouver après un nouvel affichage. */
+  function focusMemo() {
+    const el = document.activeElement;
+    if (!el || el === document.body || !$('#main').contains(el)) return null;
+    const card = el.closest('[data-card]');
+    if (card) return `[data-card="${CSS.escape(card.dataset.card)}"]`;
+    const system = el.closest('[data-system]');
+    if (system) return `[data-system="${CSS.escape(system.dataset.system)}"]`;
+    const section = el.closest('[data-section]');
+    if (section) return `[data-section="${CSS.escape(section.dataset.section)}"]`;
+    return el.id ? `#${CSS.escape(el.id)}` : null;
+  }
+
+  /**
+   * Élément [selector] sélectionné dès qu'il est affiché, et de nouveau pendant 3 s si l'écran se
+   * redessine (accueil : jeux locaux, favoris et parties à reprendre arrivent en plusieurs fois).
+   */
+  let pendingFocus = null;
+  function restoreFocus(selector) {
+    pendingFocus = selector ? { route: S.route, selector, until: performance.now() + 3000 } : null;
+    if (!pendingFocus) return;
+    const attempt = () => {
+      if (applyPendingFocus() || !pendingFocus) return;
+      if (performance.now() < pendingFocus.until) return requestAnimationFrame(attempt);
+      // Élément disparu (jeu supprimé…) : la carte de la bannière, comme à l'ordinaire.
+      pendingFocus = null;
+      focusShownCard();
+    };
+    requestAnimationFrame(attempt);
+  }
+
+  /** Élément retenu par restoreFocus sélectionné s'il est affiché ; vrai si c'est fait. */
+  function applyPendingFocus() {
+    const p = pendingFocus;
+    if (!p) return false;
+    if (S.route !== p.route || performance.now() > p.until) {
+      pendingFocus = null;
+      return false;
+    }
+    if ($('#modalRoot').innerHTML) return false;
+    const el = $$(`#main ${p.selector}`).find((x) => x.getBoundingClientRect().width);
+    if (!el) return false;
+    const active = document.activeElement;
+    if (active === el) return true;
+    // Sélection déplacée depuis (manette) : plus rien à rétablir.
+    if (p.done && active && active !== document.body && active.isConnected) {
+      pendingFocus = null;
+      return false;
+    }
+    p.done = true;
+    if (padNav?.focus) padNav.focus(el);
+    else {
+      if (!el.matches('button, input, select, a[href]') && !el.hasAttribute('tabindex')) el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: 'nearest' });
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
   // Démarrage
   // ---------------------------------------------------------------------------
 
@@ -4920,7 +5406,7 @@
   }
   paintTopbarTexts();
   // Navigation à la manette ; touches rappelées à la première utilisation.
-  window.RomCloudGamepad.start();
+  const padNav = window.RomCloudGamepad.start();
   // Clavier virtuel sur les champs de texte : en mode console, ou quand la manette sert.
   window.RomCloudOsk.init({
     enabled: () => Boolean(S.shell.active) || document.body.classList.contains('pad-input'),

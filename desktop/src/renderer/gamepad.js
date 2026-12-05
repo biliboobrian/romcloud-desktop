@@ -318,6 +318,8 @@
     // tout seul hors mode console).
     window.addEventListener('mousedown', (e) => { if (!e.target.closest?.('#osk')) document.body.classList.remove('pad-input'); });
     window.addEventListener('keydown', (e) => { if (e.key.length === 1 && !document.activeElement?.closest?.('#osk')) document.body.classList.remove('pad-input'); }, true);
+    // Sélection posée par la page (mémoire du focus) : même défilement qu'à la manette.
+    return { focus };
   }
 
   return { pickTarget, nearest, start };
