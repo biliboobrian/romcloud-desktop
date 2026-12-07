@@ -29,7 +29,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 ruzstd = "0.9"
 # CRC32 de chaque fichier d'une archive regroupée.
 crc32fast = "1"
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "optimization"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "optimization"] }
 hex = "0.4"
 base64 = "0.23"
 # Sauvegardes et Ã©tats compressÃ©s avant l'envoi (gzip), dÃ©compressÃ©s Ã  la rÃ©ception.
@@ -39,13 +39,13 @@ dirs = "7"
 sys-locale = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 socket2 = { version = "0.6", features = ["all"] }
-if-addrs = "0.15"
+if-addrs = "0.16"
 filetime = "0.2"
 urlencoding = "2"
 # Archives .7z de RPCS3 (PlayStation 3 du moteur intÃ©grÃ©, voir managed.rs).
-sevenz-rust2 = { version = "0.25", default-features = false, features = ["util"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["util"] }
 # QR code de connexion du profil (mode console), dessiné en SVG.
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 # Son, Wi-Fi et Bluetooth du mode console (Core Audio, API WLAN, WinRT Windows.Devices) : même
 # version que celle de Tauri, rien de plus à télécharger.
@@ -95,7 +95,7 @@ webview2-com = "0.39"
 
 [dev-dependencies]
 # Tests : archives xz écrites comme celles du serveur.
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
 
 [profile.release]
 opt-level = "s"
