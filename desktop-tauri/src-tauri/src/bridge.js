@@ -79,6 +79,20 @@
 
   window.romcloud = {
     settings: { get: call('settings:get'), save: call('settings:save') },
+    twitch: {
+      status: call('twitch:status'),
+      loginStart: call('twitch:loginStart'),
+      loginPoll: call('twitch:loginPoll'),
+      logout: call('twitch:logout'),
+      followed: call('twitch:followed'),
+      streams: call('twitch:streams'),
+      topGames: call('twitch:topGames'),
+      search: call('twitch:search'),
+      warm: call('twitch:warm'),
+      watch: call('twitch:watch'),
+      close: call('twitch:close'),
+      onClosed: on('twitch:closed'),
+    },
     window: { titleColor: call('window:titleColor') },
     presence: { activity: call('presence:activity') },
     lobby: {
@@ -168,7 +182,7 @@
       register: call('account:register'),
       login: call('account:login'),
       sendReport: call('account:sendReport'),
-      logout: call('account:logout'),
+      pairCreate: call('account:pairCreate'), pairPoll: call('account:pairPoll'), logout: call('account:logout'),
       setAvatar: call('account:setAvatar'),
       playtime: call('account:playtime'),
       stats: call('account:stats'),
@@ -198,6 +212,6 @@
       state: call('cast:state'),
       onUpdate: on('cast:update'),
     },
-    update: { check: call('update:check'), install: call('update:install'), onProgress: on('update:progress') },
+    update: { check: call('update:check'), status: call('update:status'), install: call('update:install'), onProgress: on('update:progress') },
   };
 })();

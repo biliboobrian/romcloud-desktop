@@ -18,6 +18,26 @@
   const REPEAT_RATE = 110;
 
   /**
+   * Famille d'une manette d'après le nom donné par le navigateur (Gamepad.id) : « ps » pour une
+   * manette PlayStation (fabricant Sony 054c, DualSense, DualShock), sinon « xbox » (Xbox et toute
+   * manette inconnue : boutons affichés à la Xbox par défaut).
+   */
+  function padFamily(id) {
+    const name = String(id || '').toLowerCase();
+    if (/vendor:\s*054c|054c-|dualsense|dualshock|playstation|ps[345] controller/.test(name)) return 'ps';
+    return 'xbox';
+  }
+
+  /** Nom affiché du bouton [button] (A, B, X, Y, LB, RB, START de la disposition Xbox) pour [family]. */
+  const LABELS = {
+    xbox: { A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'LB', RB: 'RB', START: 'Start' },
+    ps: { A: '✕', B: '○', X: '□', Y: '△', LB: 'L1', RB: 'R1', START: 'Options' },
+  };
+  function buttonLabel(family, button) {
+    return (LABELS[family] || LABELS.xbox)[button] || button;
+  }
+
+  /**
    * Élément vers lequel aller depuis le rectangle [from] dans la direction [dir] parmi [candidates]
    * ({ rect, ... }) : le plus proche dont le centre est de ce côté, l'écart sur l'autre axe comptant
    * triple (on reste dans la même rangée ou colonne). [cone] : seulement ceux en face ou dans un
@@ -61,7 +81,7 @@
 
   function start() {
     // Éléments atteignables : boutons, champs, cartes de jeux et de systèmes, lignes de la liste.
-    const FOCUSABLE = 'button, input, select, a[href], [data-card], [data-system]';
+    const FOCUSABLE = 'button, input, select, a[href], summary, [data-card], [data-system]';
     let prev = new Set();
     let held = null; // direction tenue : { dir, next } (répétition)
     let lastRect = null;
@@ -94,7 +114,10 @@
 
     function focus(el) {
       if (!el.matches('button, input, select, a[href]') && !el.hasAttribute('tabindex')) el.tabIndex = -1;
+      // Sélection passée à un autre élément : « padmove » (bruit de navigation, voir app.js).
+      const moved = el !== document.activeElement;
       el.focus({ preventScroll: true });
+      if (moved) document.dispatchEvent(new CustomEvent('padmove'));
       const head = document.querySelector('.carousel-head');
       const row = head && el.closest('.carousel .row');
       if (row) {
@@ -137,6 +160,11 @@
       return first || target;
     }
 
+    /** Cartes d'une rangée (.row-track), dans l'ordre. */
+    function trackItems(track) {
+      return [...track.querySelectorAll(FOCUSABLE)].filter((el) => !el.disabled && !el.matches('.info-btn') && el.getBoundingClientRect().width);
+    }
+
     function move(dir) {
       const current = active();
       // Liste déroulante : gauche / droite changent sa valeur.
@@ -145,6 +173,7 @@
         if (i >= 0 && i < current.options.length) {
           current.selectedIndex = i;
           current.dispatchEvent(new Event('change', { bubbles: true }));
+          document.dispatchEvent(new CustomEvent('padmove'));
         }
         return;
       }
@@ -169,18 +198,32 @@
         const first = list.find((c) => c.el.matches('.carousel.home .row [data-card], .carousel.home .row [data-system]'));
         if (first) return focus(first.el);
       }
-      // Carrousel, haut / bas : la rangée voisine (son premier élément, voir rowStart), même si rien
-      // n'y est en face (rangée plus courte) ; au-dessus de la première rangée seulement, la bannière
-      // et la barre du haut.
-      const row = (dir === 'up' || dir === 'down') && current.closest('.carousel .row');
-      if (row) {
-        const rows = [...document.querySelectorAll('.carousel .row')].filter((r) => list.some((c) => r.contains(c.el)));
-        const next = rows[rows.indexOf(row) + (dir === 'down' ? 1 : -1)];
-        const target = next && list.find((c) => next.contains(c.el));
-        if (target) return focus(rowStart(current, target.el));
+      // Rangée de cartes (carrousel, Twitch) : gauche / droite passent à la carte voisine, rien en
+      // bout de rangée. Haut / bas : la rangée voisine, à la même position (sa dernière carte si
+      // elle est plus courte) ; au-dessus de la première rangée seulement, la bannière et la barre
+      // du haut.
+      const track = current.closest('.row > .row-track');
+      if (track) {
+        const items = trackItems(track);
+        const i = items.indexOf(current);
+        if (dir === 'left' || dir === 'right') {
+          const next = items[i + (dir === 'right' ? 1 : -1)];
+          if (next) focus(next);
+          return;
+        }
+        const rows = [...document.querySelectorAll('.row')].filter((r) => r.querySelector(':scope > .row-track') && list.some((c) => r.contains(c.el)));
+        const nextRow = rows[rows.indexOf(track.parentElement) + (dir === 'down' ? 1 : -1)];
+        const nextTrack = nextRow && nextRow.querySelector(':scope > .row-track');
+        if (nextTrack) {
+          // Cartes pas encore ajoutées à cette rangée (ajout par paquets) : ajoutées jusqu'à la position.
+          if (trackItems(nextTrack).length <= i) nextTrack.dispatchEvent(new CustomEvent('rowneed', { detail: i }));
+          const target = trackItems(nextTrack);
+          if (target.length) return focus(target[Math.min(i, target.length - 1)]);
+        }
       }
       const from = current.getBoundingClientRect();
-      const others = list.filter((c) => c.el !== current);
+      // Depuis une rangée de cartes (haut / bas sans rangée voisine) : jamais une carte de la même rangée.
+      const others = list.filter((c) => c.el !== current && !(track && track.contains(c.el)));
       // Haut / bas : à défaut d'élément en face, le plus proche de ce côté (barre du haut, bannière).
       const target = pickTarget(from, others, dir) || (dir === 'up' || dir === 'down' ? pickTarget(from, others, dir, false) : null);
       if (target) return focus(rowStart(current, target.el));
@@ -230,6 +273,18 @@
     /** Clavier virtuel ouvert : ces boutons lui sont envoyés (voir osk.js). */
     const OSK_BUTTONS = { [BTN.A]: 'A', [BTN.B]: 'B', [BTN.X]: 'X', [BTN.Y]: 'Y', [BTN.LB]: 'LB', [BTN.RB]: 'RB', [BTN.START]: 'START' };
 
+    // Famille de la manette qui sert (body data-pad = « xbox » ou « ps », évènement « padfamily ») :
+    // la dernière qui a bougé, sinon la première branchée ; Xbox tant qu'aucune n'est connue.
+    let family = null;
+    function setFamily(next) {
+      if (next === family) return;
+      family = next;
+      document.body.dataset.pad = next;
+      document.dispatchEvent(new CustomEvent('padfamily', { detail: next }));
+    }
+    setFamily('xbox');
+    let familyKnown = false;
+
     function snapshot() {
       const pressed = new Set();
       let x = 0;
@@ -237,6 +292,11 @@
       let scrollY = 0;
       for (const pad of navigator.getGamepads()) {
         if (!pad) continue;
+        const moved = pad.buttons.some((b) => b.pressed) || pad.axes.slice(0, 2).some((a) => Math.abs(a) > DEAD_ZONE);
+        if (moved) {
+          setFamily(padFamily(pad.id));
+          familyKnown = true;
+        }
         pad.buttons.forEach((b, i) => { if (b.pressed) pressed.add(i); });
         x = Math.abs(pad.axes[0] || 0) > Math.abs(x) ? pad.axes[0] : x;
         y = Math.abs(pad.axes[1] || 0) > Math.abs(y) ? pad.axes[1] : y;
@@ -252,6 +312,7 @@
     }
 
     function frame(now) {
+      lastFrame = performance.now();
       const { pressed, dir, scrollY } = snapshot();
       // Fenêtre inactive (jeu au premier plan) ou manettes lues par la page (configuration des
       // manettes, choix des joueurs : classe « pad-capture ») : rien, et les boutons tenus au retour
@@ -284,18 +345,45 @@
       }
       // Fenêtre inactive (jeu au premier plan) : manettes relues 4 fois par seconde seulement.
       if (!navigator.getGamepads().some(Boolean)) running = false;
-      else if (document.hasFocus()) requestAnimationFrame(frame);
-      else setTimeout(() => frame(performance.now()), 250);
+      else schedule();
     }
 
-    window.addEventListener('gamepadconnected', () => {
+    /** Prochaine lecture des manettes ; une seule en attente (relance : l'ancienne est annulée). */
+    let lastFrame = 0;
+    let pendingFrame = 0;
+    let pendingTimer = 0;
+    function schedule() {
+      cancelAnimationFrame(pendingFrame);
+      clearTimeout(pendingTimer);
+      if (document.hasFocus()) pendingFrame = requestAnimationFrame(frame);
+      else pendingTimer = setTimeout(() => frame(performance.now()), 250);
+    }
+
+    /**
+     * Lecture relancée si elle s'est arrêtée alors qu'une manette est là : sortie de veille, où la
+     * manette revient sans que « gamepadconnected » arrive toujours, ou une lecture restée en attente
+     * (image jamais dessinée pendant la veille). Vérifié chaque seconde, au retour du focus et quand
+     * la page redevient visible.
+     */
+    function revive() {
+      if (!navigator.getGamepads().some(Boolean)) return;
+      if (running && performance.now() - lastFrame < 1500) return;
+      running = true;
+      schedule();
+    }
+    setInterval(revive, 1000);
+    window.addEventListener('focus', revive);
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && revive());
+
+    window.addEventListener('gamepadconnected', (e) => {
+      if (!familyKnown) setFamily(padFamily(e.gamepad && e.gamepad.id));
       if (!announced) {
         announced = true;
         document.dispatchEvent(new CustomEvent('padconnected'));
       }
       if (running) return;
       running = true;
-      requestAnimationFrame(frame);
+      schedule();
     });
     // Clavier : les flèches déplacent la sélection comme la croix de la manette, Entrée vaut A
     // (Échap vaut déjà B). Dans un champ de texte, gauche / droite et Entrée restent au champ.
@@ -324,5 +412,5 @@
     return { focus };
   }
 
-  return { pickTarget, nearest, start };
+  return { pickTarget, nearest, start, padFamily, buttonLabel };
 });

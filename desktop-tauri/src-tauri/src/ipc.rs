@@ -47,6 +47,33 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
             Value::Null
         }
         "settings:get" => settings::view(),
+        // Twitch : connexion, listes de l'API Helix, fenêtre du lecteur (voir twitch.rs).
+        "twitch:status" => crate::twitch::status(),
+        "twitch:loginStart" => crate::twitch::login_start().await?,
+        "twitch:loginPoll" => crate::twitch::login_poll().await?,
+        "twitch:logout" => crate::twitch::logout().await,
+        "twitch:followed" => crate::twitch::followed().await?,
+        "twitch:streams" => crate::twitch::streams(&str_arg(a, 0)).await?,
+        "twitch:topGames" => crate::twitch::top_games().await?,
+        "twitch:search" => crate::twitch::search(&str_arg(a, 0)).await?,
+        // Pub d'entrée écoulée d'avance (voir twitch_warm.rs).
+        "twitch:warm" => {
+            let channels: Vec<String> = list(a, 0).iter().filter_map(Value::as_str).map(String::from).collect();
+            crate::twitch_warm::warm(&channels)
+        }
+        "twitch:warmed" => crate::twitch_warm::warmed(&str_arg(a, 0)),
+        "twitch:watch" => {
+            crate::twitch::watch(app.clone(), &str_arg(a, 0), &str_arg(a, 1)).await?;
+            Value::Null
+        }
+        "twitch:close" => {
+            crate::twitch::close(&app);
+            Value::Null
+        }
+        "twitch:fullscreen" => {
+            crate::twitch::toggle_fullscreen(&app);
+            Value::Null
+        }
         "settings:save" => {
             settings::save(arg(a, 0));
             settings::view()
@@ -157,6 +184,8 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         "account:state" => account::state().await,
         "account:register" => account::register(&str_arg(a, 0), &str_arg(a, 1)).await?,
         "account:login" => account::login(&str_arg(a, 0), &str_arg(a, 1)).await?,
+        "account:pairCreate" => account::pair_create().await?,
+        "account:pairPoll" => account::pair_poll(&str_arg(a, 0), &str_arg(a, 1)).await?,
         "account:logout" => account::logout().await?,
         "account:setAvatar" => account::set_avatar(arg(a, 0)).await?,
         "account:playtime" => account::playtime().await,
@@ -306,6 +335,7 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         }
         // Mise à jour : vérifiée au chargement de l'interface ; installation sur confirmation.
         "update:check" => updater::check().await,
+        "update:status" => updater::status().await,
         "update:install" => {
             updater::install().await?;
             Value::Null

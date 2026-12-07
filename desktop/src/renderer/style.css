@@ -308,7 +308,7 @@ body.immersive .hero .desc { -webkit-line-clamp: 2; }
 .row-track { cursor: grab; }
 .row-track.dragging { cursor: grabbing; scroll-behavior: auto; user-select: none; }
 .row-track.gliding { scroll-behavior: auto; }
-.row-track.dragging .game-card { pointer-events: none; }
+.row-track.dragging .game-card, .row-track.dragging .tw-card { pointer-events: none; }
 
 /* ---- Fiche du jeu ---- */
 .detail { position: relative; min-height: 100%; }
@@ -715,6 +715,10 @@ body.game-screen.immersive .topbar.scrolled { background: rgba(11, 11, 15, 0.97)
 .set-row { display: flex; align-items: center; gap: 24px; padding: 20px 24px; border-bottom: 1px solid #22222c; }
 .set-row:last-child { border-bottom: 0; }
 .set-row .name { font-size: 16px; font-weight: 600; }
+/* À propos, mises à jour de RomCloud : ligne (et modifications) dans son propre bloc, séparée de la suivante. */
+#appUpdateRow { border-bottom: 1px solid #22222c; }
+#appUpdateRow .set-row { border-bottom: 0; }
+#appUpdateRow .update-changes { padding: 0 24px 20px; }
 .set-row .hint, .set-hint { font-size: 13px; line-height: 1.45; color: #a8a8b3; }
 .set-hint { margin: 8px 0; }
 .set-field { display: flex; flex-direction: column; gap: 8px; font-size: 14px; font-weight: 600; color: #c8c8d0; }
@@ -856,6 +860,13 @@ body.pad-input:not(.osk-open) .toasts { bottom: 60px; }
 .hint-btn.b-x { background: #3e8ed0; color: #fff; }
 .hint-btn.b-y { background: #f2c037; }
 .hint-btn.b-lb, .hint-btn.b-rb, .hint-btn.b-start { border-radius: 6px; padding: 0 6px; background: #3a3d46; color: #fff; font-size: 11px; }
+/* Manette PlayStation : symboles colorés sur fond sombre, comme sur la manette. */
+.hint-btn.pad-ps { background: #1f2128; box-shadow: inset 0 0 0 1px #4a4d57; font-size: 14px; }
+.hint-btn.pad-ps.b-a { color: #7fa7ff; }
+.hint-btn.pad-ps.b-b { color: #ff6b6b; }
+.hint-btn.pad-ps.b-x { color: #f28ad4; font-size: 13px; }
+.hint-btn.pad-ps.b-y { color: #3fd3a6; font-size: 13px; }
+.hint-btn.pad-ps.b-lb, .hint-btn.pad-ps.b-rb, .hint-btn.pad-ps.b-start { font-size: 11px; color: #fff; background: #3a3d46; box-shadow: none; }
 
 /* ---------------------------------------------------------------------------
    Écran de démarrage, écran de lancement, menu rapide, retour d'un jeu, effets réduits
@@ -897,3 +908,52 @@ body.lite .backdrop, body.lite .gs-bg { mask-image: none !important; -webkit-mas
 .players-box .pad-players { margin-bottom: 14px; }
 .pad-game { margin: 12px 0 6px; }
 
+
+/* ---- Twitch : rangées de directs (miniature 16:9), jaquettes des jeux, chaînes trouvées ---- */
+.tw-page { padding: 8px 0 32px; }
+.tw-head { display: flex; align-items: center; gap: 14px; padding: 8px 28px 0; flex-wrap: wrap; }
+.tw-head .grow { flex: 1; }
+.tw-adblock { color: #bf94ff; }
+.tw-error { color: var(--danger); padding: 8px 28px 0; }
+.tw-empty { padding: 4px 28px 12px; }
+.tw-watch { display: flex; gap: 8px; align-items: center; }
+.tw-watch input { width: 260px; }
+.tw-intro .tw-logo { font-size: 42px; font-weight: 800; color: #a970ff; letter-spacing: -1px; }
+.tw-intro p { max-width: 560px; }
+.tw-card {
+  all: unset; box-sizing: border-box; cursor: pointer; width: 300px; flex-shrink: 0; display: flex; flex-direction: column; gap: 3px;
+  color: var(--text); border-radius: 10px;
+}
+.tw-card .tw-thumb, .tw-card .tw-box, .tw-card .tw-avatar {
+  position: relative; border-radius: 10px; overflow: hidden; background: var(--surface-2); outline: 3px solid transparent;
+  transition: transform .15s, outline-color .15s, box-shadow .15s;
+}
+.tw-card .tw-thumb { aspect-ratio: 16 / 9; }
+.tw-card img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tw-card:hover .tw-thumb, .tw-card:focus-visible .tw-thumb, body.pad-nav .tw-card:focus .tw-thumb,
+.tw-card:hover .tw-box, .tw-card:focus-visible .tw-box, body.pad-nav .tw-card:focus .tw-box,
+.tw-card:hover .tw-avatar, .tw-card:focus-visible .tw-avatar, body.pad-nav .tw-card:focus .tw-avatar {
+  outline-color: #a970ff; transform: scale(1.04); box-shadow: var(--shadow);
+}
+.tw-card.tw-game { width: 150px; }
+.tw-card .tw-box { aspect-ratio: 188 / 250; }
+.tw-card.tw-channel { width: 150px; align-items: center; text-align: center; }
+.tw-card .tw-avatar { width: 120px; height: 120px; border-radius: 50%; }
+.tw-live { position: absolute; top: 8px; left: 8px; background: #eb0400; color: #fff; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; }
+.tw-avatar .tw-live { top: auto; bottom: 6px; left: 50%; transform: translateX(-50%); }
+.tw-viewers { position: absolute; bottom: 8px; left: 8px; background: #000b; color: #fff; font-size: 12px; padding: 1px 6px; border-radius: 4px; }
+.tw-name { font-weight: 600; margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.tw-meta { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.tw-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.tw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px 18px; padding: 24px 28px; }
+.tw-grid .tw-card { width: auto; }
+.tw-uri { font-size: 20px; font-weight: 600; color: #bf94ff; }
+.tw-code { font-size: 34px; font-weight: 800; letter-spacing: 6px; font-family: ui-monospace, Consolas, monospace; }
+
+
+/* Profil, connexion par QR code (mode console) : QR code sur fond blanc, explication à côté. */
+.pair-panel { display: flex; gap: 28px; align-items: center; margin-top: 16px; }
+.pair-qr { flex: 0 0 auto; width: 240px; height: 240px; display: grid; place-items: center; background: #fff; border-radius: 12px; padding: 8px; }
+.pair-qr svg { width: 100%; height: 100%; display: block; }
+.pair-text h4 { margin: 0 0 8px; }
+.pair-text p { margin: 0 0 8px; line-height: 1.45; }

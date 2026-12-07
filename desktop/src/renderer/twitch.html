@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <!-- Fenêtre Twitch : lecteur intégré officiel de Twitch (cadre distant, sans accès aux commandes de
+       RomCloud) et carrousel des autres directs ; script local seulement. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://static-cdn.jtvnw.net; frame-src https://player.twitch.tv; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost">
+  <title>Twitch</title>
+  <link rel="stylesheet" href="twitch.css">
+</head>
+<body>
+  <div id="player"></div>
+  <header id="bar">
+    <button id="closeBtn" class="tw-btn"></button>
+    <span id="title"></span>
+    <span id="adblock" class="tw-badge hidden"></span>
+    <span class="grow"></span>
+    <button id="fullBtn" class="tw-btn"></button>
+  </header>
+  <footer id="rail">
+    <div id="railHead"><span id="railTitle"></span><span id="hint"></span></div>
+    <div id="railTrack"></div>
+  </footer>
+  <script src="gamepad.js"></script>
+  <script src="twitch.js"></script>
+</body>
+</html>

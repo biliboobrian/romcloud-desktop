@@ -41,6 +41,8 @@ mod sound;
 mod states;
 mod storage;
 mod title_bar;
+mod twitch;
+mod twitch_warm;
 mod updater;
 mod vita3k;
 mod wifi;
@@ -72,7 +74,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![ipc::ipc, ipc::cast_chunk])
         // Mode console : fermer la fenêtre (Alt+F4) laisserait un écran noir sans bureau ; le menu
         // d'alimentation de l'interface s'ouvre à la place.
-        .on_window_event(|_window, event| {
+        .on_window_event(|window, event| {
+            // Fenêtre Twitch fermée : retour à l'interface.
+            if twitch::is_window(window.label()) {
+                if let tauri::WindowEvent::Destroyed = event {
+                    twitch::on_closed(window.app_handle());
+                }
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if shell_mode::active() {
                     api.prevent_close();
@@ -93,16 +102,16 @@ fn main() {
             // Manettes lues pendant les jeux (menu du jeu), fenêtres des autres programmes.
             console::start();
             console::restore_performance();
-            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
-            // Développement : outils de débogage de WebView2 sur le port ROMCLOUD_DEBUG_PORT (arguments
-            // par défaut de Tauri conservés).
+            // Arguments par défaut de Tauri conservés, et son permis sans clic : bruits de navigation
+            // à la manette (elle ne compte pas comme une action de l'utilisateur pour WebView2).
+            let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required");
+            // Développement : outils de débogage de WebView2 sur le port ROMCLOUD_DEBUG_PORT.
             if cfg!(debug_assertions) {
                 if let Ok(port) = std::env::var("ROMCLOUD_DEBUG_PORT") {
-                    window = window.additional_browser_args(&format!(
-                        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
-                    ));
+                    args.push_str(&format!(" --remote-debugging-port={port}"));
                 }
             }
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())).additional_browser_args(&args);
             // Mode console (RomCloud bureau de la session) : plein écran, sans bordure ni barre de titre.
             let console = shell_mode::active();
             window = window.fullscreen(console);

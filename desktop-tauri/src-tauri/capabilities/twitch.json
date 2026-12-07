@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "twitch",
+  "description": "Fenêtre Twitch (page twitch.html seulement ; les cadres de Twitch, distants, n'ont pas accès aux commandes) : fermeture et plein écran.",
+  "windows": ["twitch"],
+  "permissions": ["core:event:default"]
+}

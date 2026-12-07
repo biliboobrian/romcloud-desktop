@@ -123,17 +123,37 @@ async fn endpoint() -> Option<tauri::Url> {
 /// Mise à jour proposée : { version, installed, size, portable, changes }, ou null (version de
 /// développement, à jour, ou hors ligne).
 pub async fn check() -> Value {
-    if cfg!(debug_assertions) {
-        return Value::Null;
+    let info = status().await;
+    if info["state"] == "available" {
+        info["update"].clone()
+    } else {
+        Value::Null
     }
-    let Some(handle) = events::handle() else { return Value::Null };
+}
+
+/// Recherche faite à la demande (Paramètres, À propos) : { state, installed, update, error }, state
+/// valant « available » (update : voir check), « upToDate », « dev » (version de développement, pas
+/// de mise à jour) ou « error » (error : détail, hors ligne par exemple).
+pub async fn status() -> Value {
+    let installed = account::version();
+    let result = |state: &str, update: Value, error: &str| json!({ "state": state, "installed": installed, "update": update, "error": error });
+    if cfg!(debug_assertions) {
+        return result("dev", Value::Null, "");
+    }
+    let Some(handle) = events::handle() else { return result("error", Value::Null, "") };
     let updater = match endpoint().await {
         Some(url) => handle.updater_builder().endpoints(vec![url]).and_then(|b| b.build()),
         None => handle.updater(),
     };
-    let Ok(updater) = updater else { return Value::Null };
-    let Ok(Some(update)) = updater.check().await else { return Value::Null };
-    let installed = account::version();
+    let updater = match updater {
+        Ok(updater) => updater,
+        Err(e) => return result("error", Value::Null, &e.to_string()),
+    };
+    let update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) => return result("upToDate", Value::Null, ""),
+        Err(e) => return result("error", Value::Null, &e.to_string()),
+    };
     let info = json!({
         "version": update.version,
         "size": installer_size(update.download_url.as_str()).await,
@@ -142,7 +162,7 @@ pub async fn check() -> Value {
         "installed": installed,
     });
     *AVAILABLE.lock().unwrap() = Some(update);
-    info
+    result("available", info, "")
 }
 
 /// Télécharge l'installeur (progression envoyée à l'interface), vérifie sa signature, l'installe

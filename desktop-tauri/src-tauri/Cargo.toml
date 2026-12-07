@@ -44,6 +44,8 @@ filetime = "0.2"
 urlencoding = "2"
 # Archives .7z de RPCS3 (PlayStation 3 du moteur intÃ©grÃ©, voir managed.rs).
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["util"] }
+# QR code de connexion du profil (mode console), dessiné en SVG.
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 # Son, Wi-Fi et Bluetooth du mode console (Core Audio, API WLAN, WinRT Windows.Devices) : même
 # version que celle de Tauri, rien de plus à télécharger.

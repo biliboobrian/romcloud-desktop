@@ -31,6 +31,8 @@ fn defaults() -> Map<String, Value> {
         "effects": "auto",
         "uiScale": 1,
         "idleSleep": 30,
+        // Petit bruit quand la sélection change à la manette ou au clavier (jeu, menu, onglet).
+        "navSounds": true,
     });
     match value {
         Value::Object(map) => map,

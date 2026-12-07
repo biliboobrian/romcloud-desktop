@@ -55,6 +55,9 @@
     // Mode console : RomCloud à la place du bureau Windows (choisi pour ce compte ; actif dans cette session).
     shell: { available: false, enabled: false, active: false, other: null },
     winUpdate: { data: null, searching: false, installing: false, error: null, timer: 0 }, // Mise à jour Windows (mode console)
+    appUpdate: { searching: false, result: null }, // Mise à jour de RomCloud cherchée depuis À propos
+    // Twitch : état du compte (twitch:status), listes de l'écran, recherche de chaînes.
+    twitch: { status: null, followed: [], streams: [], games: [], results: null, query: '', loading: false, error: null, loadedAt: 0 },
     devices: { sound: null, wifi: null, bluetooth: null, screens: null, btFound: null, busy: {}, error: null }, // Son, Wi-Fi, Bluetooth (mode console)
   };
 
@@ -296,6 +299,12 @@
   function back() {
     // Invité d'un lobby : il ne quitte la page du lobby qu'en quittant le lobby.
     if (lobbyLocked() && S.route.name === 'lobby') return;
+    // Jeux d'un système : toujours le menu Systèmes, sur ce système (pas l'écran d'avant : accueil,
+    // ou fiche d'un jeu ouverte avant d'aller dans le système).
+    if (S.route.name === 'games') {
+      S.homeSystemId = S.route.systemId;
+      return goRoot('systems');
+    }
     S.route = S.history.pop() || { name: 'home' };
     render();
     restoreFocus(S.route.focus);
@@ -307,7 +316,7 @@
    * Onglets parcourus avec L / R à la manette, en boucle : Accueil, Systèmes, Paramètres, Lobby
    * (le lobby rejoint, sinon la fenêtre des lobbies) et Profil (sa fenêtre, par-dessus l'écran).
    */
-  const PAD_TABS = ['home', 'systems', 'settings', 'lobby', 'profile'];
+  const PAD_TABS = ['home', 'systems', 'twitch', 'settings', 'lobby', 'profile'];
   let padTabModal = null; // fenêtre ouverte par L / R : 'profile'
 
   /** Onglet affiché ; null si une autre fenêtre est ouverte (confirmation…) : L / R n'y font rien. */
@@ -319,15 +328,22 @@
     padTabModal = null;
     const name = S.route.name;
     if (name === 'games' || name === 'game') return 'systems';
+    if (name === 'twitchGame') return 'twitch';
     if (name === 'storage') return 'settings';
     return PAD_TABS.includes(name) ? name : 'home';
   }
+
+  // Bruits de navigation (navsound.js) : sélection déplacée à la manette ou au clavier, onglet changé
+  // avec L / R ; coupés dans Paramètres › Affichage.
+  const navSound = (kind) => S.settings?.navSounds !== false && window.RomCloudSound?.play(kind);
+  document.addEventListener('padmove', () => navSound('move'));
 
   function switchTab(step) {
     // Invité d'un lobby (il n'en sort qu'en le quittant), popup d'un système ouverte : rien.
     if (lobbyLocked() || $('#setupRoot').innerHTML) return;
     const from = currentTab();
     if (!from) return;
+    navSound('tab');
     tabFocus[from] = focusMemo() || tabFocus[from];
     const tabs = PAD_TABS.filter((id) => id !== 'lobby' || S.account.signedIn);
     const i = tabs.indexOf(from);
@@ -372,14 +388,14 @@
     $('#modalRoot').innerHTML = '';
     closeSetup();
     $('#banners').innerHTML = '';
-    $('#backBtn').classList.toggle('hidden', rootScreen());
+    $('#backBtn').classList.toggle('hidden', rootScreen() || S.route.name === 'twitch');
     // Accueil et Systèmes gardent « immersive » : chacun le règle lui-même (pas d'état intermédiaire).
     document.body.classList.remove('game-screen', 'settings-screen');
     if (!rootScreen()) document.body.classList.remove('immersive');
     applySystemColor();
     paintMainNav();
     if (S.route.name !== 'game') stopPads();
-    ({ home: renderHome, systems: renderSystems, games: renderGames, game: renderGame, settings: renderSettings, lobby: renderLobby, storage: renderStorage })[S.route.name]();
+    ({ home: renderHome, systems: renderSystems, games: renderGames, game: renderGame, settings: renderSettings, lobby: renderLobby, storage: renderStorage, twitch: renderTwitch, twitchGame: renderTwitchGame })[S.route.name]();
   }
 
   /**
@@ -388,7 +404,7 @@
    */
   function paintMainNav() {
     const name = S.route.name;
-    const current = name === 'home' ? 'home' : name === 'systems' || name === 'games' ? 'systems' : null;
+    const current = name === 'home' ? 'home' : name === 'systems' || name === 'games' ? 'systems' : isTwitchRoute() ? 'twitch' : null;
     for (const el of $$('[data-nav]')) {
       const on = el.dataset.nav === current;
       el.classList.toggle('current', on);
@@ -540,6 +556,8 @@
    * l'écran des systèmes s'il est affiché).
    */
   function openSearch() {
+    // Écran Twitch : recherche de chaînes.
+    if (S.route.name === 'twitch' && $('#twSearch')) return $('#twSearch').focus();
     // Écran d'un système : la loupe affiche le champ de recherche de ses jeux.
     const gameSearch = S.route.name === 'games' && $('#gameSearch');
     if (gameSearch) {
@@ -641,7 +659,12 @@
       )).join('')}</ul>` : `<p class="muted small">${esc(t('stats.historyEmpty'))}</p>`}`;
   }
 
-  function openProfile(tab = 'login') {
+  /**
+   * Profil. Pas connecté : onglets Connexion et Créer un profil, et en mode console « QR code »
+   * (proposé d'abord : rien à taper à la manette).
+   */
+  function openProfile(tab = null) {
+    stopPairing();
     if (S.account.signedIn) {
       const a = S.account;
       const avatars = a.avatars || [];
@@ -682,10 +705,14 @@
       return;
     }
     if (!S.settings.serverUrl) return toast(t('app.configure'), { type: 'error' });
+    const tabs = S.shell.active ? ['qr', 'login', 'register'] : ['login', 'register'];
+    if (!tabs.includes(tab)) tab = tabs[0];
+    const tabsHtml = `<div class="line">${tabs.map((k) => `<button class="chip${k === tab ? ' selected' : ''}" data-profile-tab="${k}">${esc(t(`profile.${k}`))}</button>`).join('')}</div>`;
+    if (tab === 'qr') return openPairing(tabsHtml);
     const creating = tab === 'register';
     const root = modal({
       title: t('profile.title'),
-      body: `<div class="line">${['login', 'register'].map((k) => `<button class="chip${k === tab ? ' selected' : ''}" data-profile-tab="${k}">${esc(t(`profile.${k}`))}</button>`).join('')}</div>
+      body: `${tabsHtml}
         <p class="muted">${esc(t(creating ? 'profile.registerHint' : 'profile.loginHint'))}</p>
         <form id="profileForm" class="profile-form">
           <label>${esc(t('profile.username'))}<input type="text" id="profileUser" autocomplete="username" maxlength="32"></label>
@@ -723,6 +750,79 @@
       root.innerHTML = '';
       toast(t(creating ? 'profile.created' : 'profile.welcome', { name: username }));
     }
+  }
+
+  // Connexion par QR code (mode console) : code demandé au serveur, scanné et validé par
+  // l'application RomCloud d'un téléphone connecté ; relu toutes les 2 s, renouvelé à expiration.
+  let pairing = null; // { stop } de l'attente en cours
+  function stopPairing() {
+    pairing?.stop();
+    pairing = null;
+  }
+
+  function openPairing(tabsHtml) {
+    const root = modal({
+      title: t('profile.title'),
+      body: `${tabsHtml}
+        <div class="pair-panel">
+          <div class="pair-qr" id="pairQr"><span class="muted">${esc(t('app.loading'))}</span></div>
+          <div class="pair-text">
+            <h4>${esc(t('profile.qrTitle'))}</h4>
+            <p>${esc(t('profile.qrText'))}</p>
+            <p class="muted" id="pairCode"></p>
+            <p class="bad hidden" id="pairError"></p>
+          </div>
+        </div>`,
+      buttons: [{ label: t('app.cancel'), kind: 'ghost', onClick: stopPairing }],
+    });
+    $('.modal', root).classList.add('wide');
+    for (const el of $$('[data-profile-tab]', root)) el.onclick = () => openProfile(el.dataset.profileTab);
+    $('[data-profile-tab="qr"]', root)?.focus();
+    let stopped = false;
+    let timer = 0;
+    const me = { stop: () => { stopped = true; clearTimeout(timer); } };
+    pairing = me;
+    // Fenêtre refermée (bouton, Échap, B) : plus d'attente.
+    const alive = () => !stopped && document.body.contains($('#pairQr', root));
+    const show = (pair) => {
+      $('#pairQr', root).innerHTML = pair.svg || '';
+      $('#pairCode', root).textContent = t('profile.qrCode', { code: pair.code.match(/.{1,4}/g).join(' ') });
+      $('#pairError', root).classList.add('hidden');
+    };
+    const fail = (message) => {
+      const el = $('#pairError', root);
+      el.textContent = t('profile.qrError', { error: message });
+      el.classList.remove('hidden');
+    };
+    async function next() {
+      if (!alive()) return me.stop();
+      let pair;
+      try {
+        pair = await call(rc.account.pairCreate);
+      } catch (err) {
+        if (!alive()) return;
+        fail(err.message);
+        timer = setTimeout(next, 10_000);
+        return;
+      }
+      if (!alive()) return;
+      show(pair);
+      const poll = async () => {
+        if (!alive()) return me.stop();
+        const status = await call(rc.account.pairPoll, pair.code, pair.secret).catch(() => null);
+        if (!alive()) return;
+        if (status?.status === 'approved') {
+          me.stop();
+          root.innerHTML = '';
+          toast(t('profile.welcome', { name: status.username || '' }));
+          return;
+        }
+        if (status?.status === 'expired') return next();
+        timer = setTimeout(poll, 2000);
+      };
+      timer = setTimeout(poll, 2000);
+    }
+    next();
   }
 
   rc.account.onUpdate(() => {
@@ -1239,6 +1339,294 @@
     const changed = sig(ids) !== sig(S.homeResumable);
     S.homeResumable = ids;
     if (changed) scheduleHomeRender();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Twitch : directs des chaînes suivies, directs et jeux populaires, recherche de chaînes ; lecture
+  // dans une fenêtre à part (twitch.html), avec blocage des pubs en option (script vaft, twitch.rs).
+  // ---------------------------------------------------------------------------
+
+  const isTwitchRoute = () => S.route.name === 'twitch' || S.route.name === 'twitchGame';
+  let twitchPoll = 0; // connexion en cours : vérification du code
+
+  /** Miniature d'un direct ou jaquette d'un jeu (modèle {width}x{height} de Twitch). */
+  const twitchImg = (url, w, h) => String(url || '').replace('{width}', w).replace('{height}', h).replace('%{width}', w).replace('%{height}', h);
+  const twitchViewers = (n) => new Intl.NumberFormat(window.I18N.language, { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
+
+  function twitchStreamCard(s) {
+    return `<button class="tw-card" data-tw-watch="${esc(s.user_login)}" data-tw-title="${esc(s.user_name)}">
+      <div class="tw-thumb"><img src="${esc(twitchImg(s.thumbnail_url, 440, 248))}" alt="" loading="lazy">
+        <span class="tw-live">${esc(t('twitch.live'))}</span><span class="tw-viewers">${esc(t('twitch.viewers', { n: twitchViewers(s.viewer_count) }))}</span></div>
+      <div class="tw-name">${esc(s.user_name)}</div>
+      <div class="tw-meta">${esc(s.game_name || '')}</div>
+      <div class="tw-desc">${esc(s.title || '')}</div>
+    </button>`;
+  }
+
+  function twitchChannelCard(c) {
+    return `<button class="tw-card tw-channel" data-tw-watch="${esc(c.broadcaster_login)}" data-tw-title="${esc(c.display_name)}">
+      <div class="tw-avatar"><img src="${esc(c.thumbnail_url)}" alt="" loading="lazy">${c.is_live ? `<span class="tw-live">${esc(t('twitch.live'))}</span>` : ''}</div>
+      <div class="tw-name">${esc(c.display_name)}</div>
+      <div class="tw-meta">${esc(c.is_live ? c.game_name || '' : t('twitch.offline'))}</div>
+    </button>`;
+  }
+
+  function twitchGameCard(g) {
+    return `<button class="tw-card tw-game" data-tw-game="${esc(g.id)}" data-tw-game-name="${esc(g.name)}">
+      <div class="tw-box"><img src="${esc(twitchImg(g.box_art_url, 188, 250))}" alt="" loading="lazy"></div>
+      <div class="tw-name">${esc(g.name)}</div>
+    </button>`;
+  }
+
+  /** Champ « Regarder une chaîne » : nom ou adresse twitch.tv/… */
+  const twitchWatchForm = () => `<form class="tw-watch" id="twWatchForm">
+      <input type="text" id="twChannel" placeholder="${esc(t('twitch.channelPh'))}" autocomplete="off" spellcheck="false">
+      <button class="btn" type="submit">${icon('play', 18)} ${esc(t('twitch.watch'))}</button>
+    </form>`;
+
+  async function twitchWatch(login, title = '') {
+    try {
+      await call(rc.twitch.watch, login, title);
+    } catch (e) {
+      toast(errorText(e), { type: 'error' });
+    }
+  }
+
+  function bindTwitch(root) {
+    for (const track of $$('.row-track', root)) bindTrackDrag(track);
+    for (const el of $$('[data-tw-watch]', root)) el.onclick = () => twitchWatch(el.dataset.twWatch, el.dataset.twTitle);
+    for (const el of $$('[data-tw-game]', root)) el.onclick = () => go({ name: 'twitchGame', gameId: el.dataset.twGame, gameName: el.dataset.twGameName });
+    const form = $('#twWatchForm', root);
+    if (form) {
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const value = $('#twChannel', form).value.trim();
+        if (value) twitchWatch(value);
+      };
+    }
+    $('[data-tw-login]', root)?.addEventListener('click', twitchLogin);
+    $('[data-tw-setup]', root)?.addEventListener('click', () => openSettingsSection('twitch'));
+  }
+
+  /** Listes de l'écran Twitch (compte connecté), relues au plus toutes les 60 s sauf [force]. */
+  async function loadTwitch(force = false) {
+    const tw = S.twitch;
+    tw.status = await call(rc.twitch.status).catch(() => tw.status);
+    if (!tw.status?.signedIn) return paintTwitch();
+    if (!force && tw.loadedAt && Date.now() - tw.loadedAt < 60_000) return paintTwitch();
+    tw.loading = true;
+    tw.error = null;
+    paintTwitch();
+    const safe = (p) => p.catch((e) => {
+      tw.error = errorText(e);
+      return null;
+    });
+    const [followed, streams, games] = await Promise.all([safe(call(rc.twitch.followed)), safe(call(rc.twitch.streams, '')), safe(call(rc.twitch.topGames))]);
+    Object.assign(tw, { followed: followed || [], streams: streams || [], games: games || [], loading: false, loadedAt: tw.error ? 0 : Date.now() });
+    // Jeton révoqué : état relu (déconnecté).
+    tw.status = await call(rc.twitch.status).catch(() => tw.status);
+    paintTwitch();
+    // Blocage des pubs : directs proposés préchauffés (pub d'entrée écoulée avant le clic,
+    // twitch_warm.rs) ; chaînes suivies puis premiers directs populaires.
+    if (tw.status?.adblock) {
+      const logins = [...tw.followed, ...tw.streams.slice(0, 12)].map((s) => s.user_login);
+      if (logins.length) call(rc.twitch.warm, logins).catch(() => {});
+    }
+  }
+
+  function renderTwitch() {
+    document.body.classList.remove('immersive');
+    setTopbar({
+      title: '',
+      center: `<input type="search" class="search-box" id="twSearch" placeholder="${esc(t('twitch.searchPh'))}" value="${esc(S.twitch.query)}">`,
+      right: `<button class="icon-btn" id="refreshBtn" title="${esc(t('app.refresh'))}">${icon('refresh')}</button>${settingsBtn()}`,
+    });
+    $('#refreshBtn').onclick = () => loadTwitch(true);
+    const box = $('#twSearch');
+    let timer = 0;
+    box.oninput = () => {
+      clearTimeout(timer);
+      S.twitch.query = box.value;
+      if (!box.value.trim()) {
+        S.twitch.results = null;
+        return paintTwitch();
+      }
+      timer = setTimeout(() => twitchSearch(box.value), 400);
+    };
+    box.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        clearTimeout(timer);
+        twitchSearch(box.value);
+      }
+    };
+    paintTwitch();
+    loadTwitch();
+  }
+
+  async function twitchSearch(query) {
+    if (!query.trim() || !S.twitch.status?.signedIn) return;
+    const results = await call(rc.twitch.search, query).catch((e) => {
+      toast(errorText(e), { type: 'error' });
+      return null;
+    });
+    if (results && S.twitch.query === query) {
+      S.twitch.results = results;
+      paintTwitch();
+    }
+  }
+
+  function paintTwitch() {
+    if (S.route.name !== 'twitch') return;
+    const tw = S.twitch;
+    const st = tw.status;
+    const main = $('#main');
+    const focus = focusMemo();
+    // Recherche de chaînes : compte connecté seulement (API Helix).
+    $('#twSearch')?.classList.toggle('hidden', !st?.signedIn);
+    if (!st) {
+      main.innerHTML = `<div class="centered"><p>${esc(t('app.loading'))}</p></div>`;
+      return;
+    }
+    if (!st.clientId || !st.signedIn) {
+      main.innerHTML = `<div class="centered tw-intro">
+        <div class="tw-logo">Twitch</div>
+        <p>${esc(t(st.clientId ? 'twitch.signInText' : 'twitch.setupText'))}</p>
+        ${st.clientId ? `<button class="btn primary big" data-tw-login>${esc(t('twitch.signIn'))}</button>` : `<button class="btn primary big" data-tw-setup>${esc(t('twitch.setup'))}</button>`}
+        <p class="muted">${esc(t('twitch.orChannel'))}</p>
+        ${twitchWatchForm()}
+      </div>`;
+      bindTwitch(main);
+      return;
+    }
+    const row = (title, items, card, empty = '') => `<section class="row tw-row"><h3>${esc(title)}${items.length ? ` <span class="count">· ${items.length}</span>` : ''}</h3>
+      ${items.length ? `<div class="row-track">${items.map(card).join('')}</div>` : `<p class="muted tw-empty">${esc(empty)}</p>`}</section>`;
+    main.innerHTML = `<div class="tw-page">
+      <div class="tw-head"><span class="muted">${esc(t('twitch.signedInAs', { name: st.displayName || st.login || '' }))}${st.adblock ? ` · <span class="tw-adblock">${esc(t('twitch.adblockOn'))}</span>` : ''}</span>
+        <span class="grow"></span>${twitchWatchForm()}</div>
+      ${tw.error ? `<p class="tw-error">${esc(tw.error)}</p>` : ''}
+      ${tw.results ? row(t('twitch.results', { q: tw.query }), tw.results, twitchChannelCard, t('twitch.noResults')) : ''}
+      ${row(t('twitch.followed'), tw.followed, twitchStreamCard, tw.loading ? t('app.loading') : t('twitch.noFollowed'))}
+      ${row(t('twitch.topStreams'), tw.streams, twitchStreamCard, tw.loading ? t('app.loading') : '')}
+      ${row(t('twitch.topGames'), tw.games, twitchGameCard, tw.loading ? t('app.loading') : '')}
+    </div>`;
+    bindTwitch(main);
+    restoreFocus(focus);
+  }
+
+  /** Directs d'un jeu. */
+  async function renderTwitchGame() {
+    const { gameId, gameName } = S.route;
+    document.body.classList.remove('immersive');
+    setTopbar({ title: gameName, subtitle: 'Twitch', right: settingsBtn() });
+    const main = $('#main');
+    main.innerHTML = `<div class="centered"><p>${esc(t('app.loading'))}</p></div>`;
+    const list = await call(rc.twitch.streams, gameId).catch((e) => {
+      main.innerHTML = `<div class="centered"><p>${esc(errorText(e))}</p></div>`;
+      return null;
+    });
+    if (!list || S.route.name !== 'twitchGame' || S.route.gameId !== gameId) return;
+    main.innerHTML = list.length
+      ? `<div class="tw-grid">${list.map(twitchStreamCard).join('')}</div>`
+      : `<div class="centered"><p>${esc(t('twitch.noStreams'))}</p></div>`;
+    bindTwitch(main);
+    applyPendingFocus() || $('.tw-card', main)?.focus({ preventScroll: true });
+  }
+
+  /** Connexion par code d'appareil : code à saisir sur twitch.tv/activate, vérifié toutes les N s. */
+  async function twitchLogin() {
+    let login;
+    try {
+      login = await call(rc.twitch.loginStart);
+    } catch (e) {
+      return toast(errorText(e), { type: 'error' });
+    }
+    const stop = () => clearTimeout(twitchPoll);
+    const root = modal({
+      title: t('twitch.signInTitle'),
+      body: `<p>${esc(t('twitch.signInStep1'))}</p>
+        <p class="tw-uri">${esc(login.uri.replace(/^https:\/\//, '').replace(/\?.*$/, ''))}</p>
+        <p>${esc(t('twitch.signInStep2'))}</p>
+        <p class="tw-code">${esc(login.userCode)}</p>
+        <p class="muted small" id="twLoginState">${esc(t('twitch.signInWaiting'))}</p>`,
+      buttons: [
+        { label: t('twitch.openBrowser'), kind: 'ghost', left: true, keepOpen: true, onClick: () => rc.shell.openExternal(login.uri) },
+        { label: t('app.cancel'), kind: 'ghost', onClick: stop },
+      ],
+    });
+    const deadline = Date.now() + login.expiresIn * 1000;
+    const tick = async () => {
+      if (!root.innerHTML || !$('#twLoginState')) return; // fenêtre fermée
+      if (Date.now() > deadline) {
+        $('#twLoginState').textContent = t('twitch.loginExpired');
+        return;
+      }
+      try {
+        const r = await call(rc.twitch.loginPoll);
+        if (!r.pending) {
+          root.innerHTML = '';
+          S.twitch.status = r;
+          toast(t('twitch.signedInAs', { name: r.displayName || r.login }));
+          return loadTwitch(true);
+        }
+      } catch (e) {
+        if ($('#twLoginState')) $('#twLoginState').textContent = errorText(e);
+        return;
+      }
+      twitchPoll = setTimeout(tick, Math.max(2, login.interval) * 1000);
+    };
+    stop();
+    twitchPoll = setTimeout(tick, Math.max(2, login.interval) * 1000);
+  }
+
+  /** Paramètres → Twitch : Client ID, compte, blocage des pubs (vaft). */
+  function twitchSettingsHtml() {
+    const s = S.settings;
+    const st = S.twitch.status || {};
+    return `<div class="set-card">
+        <label class="set-field">${esc(t('twitch.clientId'))}<input type="text" id="twClientId" value="${esc(s.twitchClientId || '')}" autocomplete="off" spellcheck="false"></label>
+        <p class="set-hint">${esc(t('twitch.clientIdHint'))}</p>
+        <div class="line"><button class="btn" id="twClientSave">${esc(t('app.save'))}</button>
+          <button class="btn ghost" id="twConsole">${icon('open', 18)} dev.twitch.tv</button></div>
+      </div>
+      <div class="set-card rows">
+        ${settingRow(t('twitch.account'), st.signedIn ? t('twitch.signedInAs', { name: st.displayName || st.login || '' }) : t('twitch.signedOutHint'),
+          st.signedIn ? `<button class="btn" id="twLogout">${esc(t('twitch.signOut'))}</button>` : `<button class="btn primary" id="twLogin"${st.clientId ? '' : ' disabled'}>${esc(t('twitch.signIn'))}</button>`)}
+      </div>
+      <h2 class="set-sub">${esc(t('twitch.adblock'))}</h2>
+      <div class="set-card rows">
+        ${settingRow(t('twitch.adblock'), t('twitch.adblockHint'), switchHtml('twAdblock', Boolean(s.twitchAdblock), t('twitch.adblock')))}
+      </div>
+      <p class="set-hint">${esc(t('twitch.adblockWarning'))}</p>`;
+  }
+
+  async function bindTwitchSettings() {
+    const refresh = async () => {
+      S.twitch.status = await call(rc.twitch.status).catch(() => S.twitch.status);
+      S.twitch.loadedAt = 0;
+      renderSettings();
+    };
+    if (!S.twitch.status) return refresh();
+    $('#twConsole').onclick = () => rc.shell.openExternal('https://dev.twitch.tv/console/apps');
+    $('#twClientSave').onclick = async () => {
+      S.settings = await call(rc.settings.save, { twitchClientId: $('#twClientId').value.trim() });
+      toast(t('settings.saved'));
+      refresh();
+    };
+    $('#twLogin')?.addEventListener('click', twitchLogin);
+    $('#twLogout')?.addEventListener('click', async () => {
+      S.twitch.status = await call(rc.twitch.logout).catch(() => S.twitch.status);
+      Object.assign(S.twitch, { followed: [], streams: [], games: [], results: null, loadedAt: 0 });
+      renderSettings();
+    });
+    const flipSwitch = (el) => {
+      const on = el.getAttribute('aria-checked') !== 'true';
+      el.setAttribute('aria-checked', String(on));
+      return on;
+    };
+    $('#twAdblock').onclick = async (e) => {
+      S.settings = await call(rc.settings.save, { twitchAdblock: flipSwitch(e.currentTarget) });
+      S.twitch.status = await call(rc.twitch.status).catch(() => S.twitch.status);
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1767,6 +2155,10 @@
       track.addEventListener('focusin', (e) => {
         const c = e.target.closest('[data-card]');
         if (c && [...track.children].indexOf(c) >= shown - 8) more();
+      });
+      // Manette, passage d'une rangée à l'autre à la même position (gamepad.js) : cartes jusqu'à elle.
+      track.addEventListener('rowneed', (e) => {
+        while (shown <= e.detail && shown < list.length) more();
       });
     });
   }
@@ -4297,7 +4689,7 @@
   }
 
   // Sections des paramètres (colonne de gauche) ; Mode console seulement là où il est possible.
-  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'console', 'sound', 'wifi', 'bluetooth', 'screens', 'winupdate', 'about'];
+  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'twitch', 'console', 'sound', 'wifi', 'bluetooth', 'screens', 'winupdate', 'about'];
 
   /** Interrupteur (rôle switch) : piste colorée et pastille à droite quand il est actif. */
   const switchHtml = (id, on, label, disabled = false) => `<button class="switch" role="switch" id="${id}" aria-checked="${on}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}><span></span></button>`;
@@ -4354,6 +4746,7 @@
           ${settingRow(t('settings.hideUnidentified'), t('settings.hideUnidentifiedHint'), switchHtml('hideUnidentified', Boolean(s.hideUnidentified), t('settings.hideUnidentified')))}
           ${settingRow(t('settings.gameOrder'), t('settings.gameOrderHint'), segmentHtml('order', [['name', t('settings.order.name')], ['rating', t('settings.order.rating')]], s.gameOrder || 'name'))}
           ${settingRow(t('settings.language'), '', segmentHtml('lang', langs, s.language))}
+          ${settingRow(t('settings.navSounds'), t('settings.navSoundsHint'), switchHtml('navSounds', s.navSounds !== false, t('settings.navSounds')))}
         </div>`,
       storage: `<div class="set-card">
           <div class="line"><div class="grow"><span class="label">${esc(t('settings.rootDir'))}</span><span class="mono big" id="rootDirText">${esc(s.rootDir)}</span></div>
@@ -4379,6 +4772,7 @@
         </div>`).join('')}</div></div>
         <div class="line"><button class="btn" id="keysReset">${esc(t('settings.keyReset'))}</button></div>` : '',
       console: shellSettingsHtml(),
+      twitch: twitchSettingsHtml(),
       winupdate: `<div id="wuPanel">${winUpdateHtml()}</div>`,
       sound: '<div id="devPanel"></div>',
       wifi: '<div id="devPanel"></div>',
@@ -4386,6 +4780,7 @@
       screens: '<div id="devPanel"></div>',
       about: `<div class="set-card rows">
           ${settingRow(t('settings.versionShort', { v: version }), t('settings.versionHint'), '')}
+          <div id="appUpdateRow">${appUpdateHtml()}</div>
           ${settingRow(t('report.section'), t('report.hint'), `<button class="btn" id="reportBtn">${esc(t('report.send'))}</button>`)}
         </div>`,
     };
@@ -4415,11 +4810,16 @@
       return on;
     };
     if (section === 'server') bindServerSettings();
+    if (section === 'twitch') bindTwitchSettings();
     if (section === 'display') {
       // Appliqué tout de suite : listes de jeux rechargées à la prochaine ouverture d'un système.
       $('#hideUnidentified').onclick = async (e) => {
         S.settings = await call(rc.settings.save, { hideUnidentified: flip(e.currentTarget) });
         S.games = { ...S.games, systemId: null, list: [] };
+      };
+      $('#navSounds').onclick = async (e) => {
+        S.settings = await call(rc.settings.save, { navSounds: flip(e.currentTarget) });
+        navSound('move');
       };
       for (const el of $$('[data-lang]')) {
         el.onclick = async () => {
@@ -4482,7 +4882,10 @@
       bindWinUpdate();
       if (!S.winUpdate.data && !S.winUpdate.searching) refreshWinUpdate(true);
     }
-    if (section === 'about') $('#reportBtn').onclick = showReport;
+    if (section === 'about') {
+      $('#reportBtn').onclick = showReport;
+      bindAppUpdate();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -5720,7 +6123,15 @@
   hintsBar.id = 'hints';
   hintsBar.setAttribute('aria-hidden', 'true');
   document.body.append(hintsBar);
-  const hintBtn = (b) => `<span class="hint-btn b-${b.toLowerCase()}">${b === 'START' ? '☰' : b}</span>`;
+  // Boutons dessinés selon la manette qui sert (gamepad.js : body data-pad) : Xbox par défaut,
+  // PlayStation (✕ ○ □ △, L1 / R1, Options) pour une manette Sony.
+  const padFamily = () => (document.body.dataset.pad === 'ps' ? 'ps' : 'xbox');
+  const padLabel = (b) => window.RomCloudGamepad.buttonLabel(padFamily(), b);
+  const hintBtn = (b) => {
+    const family = padFamily();
+    const text = b === 'START' ? (family === 'ps' ? '≡' : '☰') : padLabel(b);
+    return `<span class="hint-btn b-${b.toLowerCase()} pad-${family}">${text}</span>`;
+  };
 
   function hintsFor() {
     const el = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
@@ -5729,7 +6140,7 @@
     if (el?.closest('[data-card]')) list.push(['A', t('hint.play')], ['X', t('hint.details')]);
     else if (el?.closest('[data-system]')) list.push(['A', t('hint.open')]);
     else list.push(['A', t('hint.select')]);
-    if (!rootScreen()) list.push(['B', t('hint.back')]);
+    if (!rootScreen() && S.route.name !== 'twitch') list.push(['B', t('hint.back')]);
     list.push(['Y', t('hint.search')], ['LB', t('hint.tabs')]);
     if (S.shell.active) list.push(['START', t('hint.menu')]);
     return list;
@@ -5744,6 +6155,7 @@
     });
   }
   document.addEventListener('focusin', paintHints);
+  document.addEventListener('padfamily', paintHints);
   for (const type of ['mousedown', 'keydown']) document.addEventListener(type, () => { pendingFocus = null; }, true);
   for (const el of [$('#modalRoot'), $('#setupRoot')]) new MutationObserver(paintHints).observe(el, { childList: true });
   new MutationObserver(paintHints).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -5824,6 +6236,7 @@
     $('#backBtn').title = t('app.back');
     $('#navHome').textContent = t('nav.home');
     $('#navSystems').textContent = t('nav.systems');
+    $('#navTwitch').textContent = t('nav.twitch');
     paintProfileButtons();
   }
   paintTopbarTexts();
@@ -5833,13 +6246,17 @@
   window.RomCloudOsk.init({
     enabled: () => Boolean(S.shell.active) || document.body.classList.contains('pad-input'),
     language: () => window.I18N.language,
-    labels: () => ({ space: t('osk.space'), enter: t('osk.enter'), help: t('osk.help') }),
+    labels: () => ({
+      space: t('osk.space'),
+      enter: t('osk.enter'),
+      help: t('osk.help', { a: padLabel('A'), b: padLabel('B'), x: padLabel('X'), y: padLabel('Y'), l: padLabel('LB'), r: padLabel('RB'), start: padLabel('START') }),
+    }),
   });
   document.addEventListener('padconnected', () => toast(t('pad.connected'), { duration: 8000 }));
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && $('#modalRoot').innerHTML) $('#modalRoot').innerHTML = '';
     else if (e.key === 'Escape' && (setup || exePopup)) closeSetup();
-    else if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !rootScreen() && !e.target.matches('input')) back();
+    else if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !rootScreen() && S.route.name !== 'twitch' && !e.target.matches('input')) back();
   });
   // Bouton « précédent » de la souris (bouton 3) : fenêtre ouverte fermée, sinon retour, là où la
   // flèche de retour est affichée ; bouton « suivant » (bouton 4) : clic sur ce qui est sous le
@@ -5908,6 +6325,53 @@
   // ---------------------------------------------------------------------------
   // Mise à jour de l'application (vérifiée au chargement)
   // ---------------------------------------------------------------------------
+
+  /** Ligne « Mises à jour » d'À propos : dernière recherche, et le bouton qui la refait ou installe. */
+  function appUpdateHtml() {
+    const { searching, result } = S.appUpdate;
+    const update = result?.state === 'available' ? result.update : null;
+    const hint = searching
+      ? t('update.searching')
+      : !result
+        ? t('update.hint')
+        : update
+          ? t('update.text', { version: update.version, installed: update.installed })
+          : result.state === 'upToDate'
+            ? t('update.upToDate', { version: result.installed })
+            : result.state === 'dev'
+              ? t('update.dev')
+              : t('update.error', { error: result.error || t('update.offline') });
+    const button = update
+      ? `<button class="btn primary" id="appUpdateInstall">${icon('cloud', 18)} ${esc(t('update.installVersion', { version: update.version }))}</button>`
+      : `<button class="btn" id="appUpdateCheck"${searching ? ' disabled' : ''}>${icon('refresh', 18)} ${esc(t('update.check'))}</button>`;
+    return `<div class="set-row"><div class="grow"><span class="name">${esc(t('update.section'))}</span><span class="hint">${esc(hint)}</span></div>${button}</div>${update ? changesHtml(update) : ''}`;
+  }
+
+  function bindAppUpdate() {
+    const row = $('#appUpdateRow');
+    if (!row) return;
+    $('#appUpdateCheck', row)?.addEventListener('click', searchAppUpdate);
+    $('#appUpdateInstall', row)?.addEventListener('click', () => installUpdate(S.appUpdate.result.update));
+  }
+
+  /** Repeint la ligne en gardant la sélection de la manette sur son bouton. */
+  function paintAppUpdate() {
+    const row = $('#appUpdateRow');
+    if (!row) return;
+    const hadFocus = row.contains(document.activeElement);
+    row.innerHTML = appUpdateHtml();
+    bindAppUpdate();
+    if (hadFocus) $('button:not([disabled])', row)?.focus();
+  }
+
+  async function searchAppUpdate() {
+    if (S.appUpdate.searching) return;
+    S.appUpdate.searching = true;
+    paintAppUpdate();
+    const result = await call(rc.update.status).catch((err) => ({ state: 'error', error: err.message }));
+    Object.assign(S.appUpdate, { searching: false, result });
+    paintAppUpdate();
+  }
 
   async function checkUpdate() {
     const update = await call(rc.update.check).catch(() => null);

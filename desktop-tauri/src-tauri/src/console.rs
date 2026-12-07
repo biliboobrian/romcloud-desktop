@@ -137,6 +137,24 @@ mod imp {
         out
     }
 
+    /// Aucune vraie fenêtre au premier plan : rien, le bureau, une fenêtre cachée ou masquée par
+    /// Windows, ou l'écran de verrouillage resté devant après le déverrouillage (sortie de veille en
+    /// mode console, sans le bureau de Windows pour redonner le focus).
+    pub fn foreground_orphan() -> bool {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || hwnd == GetShellWindow() || hwnd == GetDesktopWindow() {
+                return true;
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok() && cloaked != 0 {
+                return true;
+            }
+            let exe = exe_name(pid_of(hwnd)).to_ascii_lowercase();
+            exe == "lockapp.exe" || exe == "logonui.exe"
+        }
+    }
+
     /// Fenêtre [id] ramenée au premier plan (restaurée si réduite).
     pub fn focus_window(id: isize) -> bool {
         let hwnd = HWND(id as *mut _);
@@ -360,6 +378,7 @@ mod imp {
         let mut idle_minutes: u64 = 30;
         let mut idle_warned = false;
         let mut tick: u64 = 0;
+        let mut last_refocus = Instant::now() - Duration::from_secs(60);
         loop {
             let mut buttons = 0u16;
             let mut moved = false;
@@ -399,6 +418,13 @@ mod imp {
                 let (mask, m) = read_raw(r);
                 buttons |= mask;
                 moved |= m;
+            }
+            // Mode console, rien en cours, aucune fenêtre devant (sortie de veille : l'écran de
+            // verrouillage parti, personne ne reprend le focus et l'interface ignore la manette) :
+            // la manette ramène RomCloud au premier plan. Une seconde au moins entre deux essais.
+            if moved && !foreground_is_ours() && last_refocus.elapsed() >= Duration::from_secs(1) && crate::shell_mode::active() && crate::launcher::games_running() == 0 && foreground_orphan() {
+                last_refocus = Instant::now();
+                bring_romcloud();
             }
             if moved {
                 last_pad = Instant::now();

@@ -229,6 +229,45 @@ pub async fn login(username: &str, password: &str) -> Result<Value> {
     remember(post("/api/account/login", json!({ "username": username, "password": password })).await?).await
 }
 
+/// Connexion par QR code (mode console) : code demandé au serveur, à scanner avec l'application
+/// RomCloud d'un téléphone déjà connecté, qui le valide (même demande que la TV Android).
+/// { code, secret, expiresAt, qr (contenu), svg (QR code dessiné) }.
+pub async fn pair_create() -> Result<Value> {
+    let mut pair = post("/api/account/pair", json!({ "device": hostname(), "platform": "windows" })).await?;
+    let code = pair["code"].as_str().unwrap_or_default().to_string();
+    let content = pair_content(&code);
+    pair["qr"] = json!(content);
+    pair["svg"] = json!(qr_svg(&content));
+    Ok(pair)
+}
+
+/// Contenu du QR code d'une demande : lien ouvert par l'application du téléphone.
+fn pair_content(code: &str) -> String {
+    format!("romcloud://pair?code={code}")
+}
+
+/// QR code en SVG (noir sur blanc, marge comprise), vide si le contenu ne tient pas.
+fn qr_svg(content: &str) -> String {
+    use qrcode::render::svg;
+    match qrcode::QrCode::new(content.as_bytes()) {
+        Ok(code) => code.render::<svg::Color>().min_dimensions(256, 256).quiet_zone(true).dark_color(svg::Color("#000000")).light_color(svg::Color("#ffffff")).build(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Attente de la validation : { status: pending | expired | approved } ; validée, la session est
+/// enregistrée comme après une connexion par mot de passe (avec le profil en plus : username).
+pub async fn pair_poll(code: &str, secret: &str) -> Result<Value> {
+    let path = format!("/api/account/pair/{}?secret={}", urlencoding::encode(code), urlencoding::encode(secret));
+    let status = get(&path, 10000).await?;
+    if status["status"] != "approved" {
+        return Ok(json!({ "status": status["status"] }));
+    }
+    let username = status["user"]["username"].clone();
+    remember(status).await?;
+    Ok(json!({ "status": "approved", "username": username }))
+}
+
 pub async fn logout() -> Result<Value> {
     if session().is_some() {
         let _ = post("/api/account/logout", Value::Null).await;
@@ -822,5 +861,17 @@ mod compression_tests {
             (seed >> 16) as u8
         }).collect();
         assert!(gzip_if_smaller(&noise).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    #[test]
+    fn qr_code_de_connexion() {
+        assert_eq!(pair_content("ABCD2345"), "romcloud://pair?code=ABCD2345");
+        let svg = qr_svg(&pair_content("ABCD2345"));
+        assert!(svg.contains("<svg") && svg.contains("#000000"));
     }
 }

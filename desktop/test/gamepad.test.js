@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { pickTarget, nearest } = require('../src/renderer/gamepad');
+const { pickTarget, nearest, padFamily, buttonLabel } = require('../src/renderer/gamepad');
 
 const box = (id, left, top, width = 100, height = 100) => ({ id, rect: { left, top, width, height } });
 
@@ -34,4 +34,20 @@ test('rangée du haut -> bouton au-dessus', () => {
 
 test('focus perdu : élément le plus proche', () => {
   assert.equal(nearest({ left: 130, top: 330, width: 10, height: 10 }, grid).id, 'b2');
+});
+
+test('famille de la manette : PlayStation reconnue, Xbox par défaut', () => {
+  assert.equal(padFamily('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'), 'ps');
+  assert.equal(padFamily('Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)'), 'ps');
+  assert.equal(padFamily('054c-05c4-Wireless Controller'), 'ps');
+  assert.equal(padFamily('Xbox 360 Controller (XInput STANDARD GAMEPAD)'), 'xbox');
+  assert.equal(padFamily('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)'), 'xbox');
+  assert.equal(padFamily(''), 'xbox');
+  assert.equal(padFamily(undefined), 'xbox');
+});
+
+test('noms des boutons selon la manette', () => {
+  assert.deepEqual(['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].map((b) => buttonLabel('ps', b)), ['✕', '○', '□', '△', 'L1', 'R1', 'Options']);
+  assert.deepEqual(['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].map((b) => buttonLabel('xbox', b)), ['A', 'B', 'X', 'Y', 'LB', 'RB', 'Start']);
+  assert.equal(buttonLabel('inconnue', 'A'), 'A');
 });
