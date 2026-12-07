@@ -33,6 +33,8 @@ fn defaults() -> Map<String, Value> {
         "idleSleep": 30,
         // Petit bruit quand la sélection change à la manette ou au clavier (jeu, menu, onglet).
         "navSounds": true,
+        // Fenêtre Twitch : image retraitée (netteté CAS et débanding) : off / light / strong.
+        "twitchEnhance": "light",
     });
     match value {
         Value::Object(map) => map,

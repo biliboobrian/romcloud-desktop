@@ -81,6 +81,7 @@
 
   function start() {
     // Éléments atteignables : boutons, champs, cartes de jeux et de systèmes, lignes de la liste.
+    const TEXT_FIELD = 'textarea, input:not([type]), input[type=text], input[type=search], input[type=password], input[type=email], input[type=url]';
     const FOCUSABLE = 'button, input, select, a[href], summary, [data-card], [data-system]';
     let prev = new Set();
     let held = null; // direction tenue : { dir, next } (répétition)
@@ -176,6 +177,17 @@
           document.dispatchEvent(new CustomEvent('padmove'));
         }
         return;
+      }
+      // Champ de texte : gauche / droite déplacent le curseur dans le texte ; seulement au bout du
+      // texte, la sélection passe à l'élément voisin.
+      if (current?.matches(TEXT_FIELD) && (dir === 'left' || dir === 'right') && current.selectionStart != null) {
+        const start = current.selectionStart;
+        const end = current.selectionEnd;
+        const len = current.value.length;
+        // Texte sélectionné : réduit à son début (gauche) ou à sa fin (droite).
+        if (start !== end) return current.setSelectionRange(dir === 'left' ? start : end, dir === 'left' ? start : end);
+        if (dir === 'left' && start > 0) return current.setSelectionRange(start - 1, start - 1);
+        if (dir === 'right' && start < len) return current.setSelectionRange(start + 1, start + 1);
       }
       // Curseur (volume…) : gauche / droite changent sa valeur de 5.
       if (current?.matches('input[type=range]') && (dir === 'left' || dir === 'right')) {

@@ -1592,6 +1592,10 @@
         ${settingRow(t('twitch.account'), st.signedIn ? t('twitch.signedInAs', { name: st.displayName || st.login || '' }) : t('twitch.signedOutHint'),
           st.signedIn ? `<button class="btn" id="twLogout">${esc(t('twitch.signOut'))}</button>` : `<button class="btn primary" id="twLogin"${st.clientId ? '' : ' disabled'}>${esc(t('twitch.signIn'))}</button>`)}
       </div>
+      <h2 class="set-sub">${esc(t('twitch.enhance'))}</h2>
+      <div class="set-card rows">
+        ${settingRow(t('twitch.enhance'), t('twitch.enhanceHint'), `<select id="twEnhance">${['off', 'light', 'strong'].map((v) => `<option value="${v}"${(s.twitchEnhance || 'light') === v ? ' selected' : ''}>${esc(t(`twitch.enhance_${v}`))}</option>`).join('')}</select>`)}
+      </div>
       <h2 class="set-sub">${esc(t('twitch.adblock'))}</h2>
       <div class="set-card rows">
         ${settingRow(t('twitch.adblock'), t('twitch.adblockHint'), switchHtml('twAdblock', Boolean(s.twitchAdblock), t('twitch.adblock')))}
@@ -1622,6 +1626,9 @@
       const on = el.getAttribute('aria-checked') !== 'true';
       el.setAttribute('aria-checked', String(on));
       return on;
+    };
+    $('#twEnhance').onchange = async (e) => {
+      S.settings = await call(rc.settings.save, { twitchEnhance: e.currentTarget.value });
     };
     $('#twAdblock').onclick = async (e) => {
       S.settings = await call(rc.settings.save, { twitchAdblock: flipSwitch(e.currentTarget) });
@@ -6422,6 +6429,11 @@
       toast(t('update.failed', { error: err.message }), { type: 'error' });
     }
   }
+
+  // Fenêtre Twitch fermée : réglages relus (niveau d'amélioration de l'image changé pendant le direct).
+  rc.twitch.onClosed?.(async () => {
+    S.settings = await call(rc.settings.get).catch(() => S.settings);
+  });
 
   // Retour du jeu (moteur intégré fermé) : la fiche affiche « Reprendre » si la partie a été sauvegardée.
   window.addEventListener('focus', () => {

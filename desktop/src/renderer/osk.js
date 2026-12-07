@@ -152,6 +152,17 @@
       if (key) press(key);
     });
 
+    // Champ de texte sélectionné sans la souris (manette, retour sur un écran, Tab) : curseur à la
+    // fin du texte, pas au début (un clic garde la position cliquée).
+    let mouseAt = 0;
+    window.addEventListener('mousedown', () => { mouseAt = performance.now(); }, true);
+    document.addEventListener('focusin', (e) => {
+      const el = e.target;
+      if (!suppress && el.matches?.(TEXT) && el.value && performance.now() - mouseAt > 300) {
+        try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+      }
+    });
+
     document.addEventListener('focusin', (e) => {
       const el = e.target;
       if (root.contains(el)) return;

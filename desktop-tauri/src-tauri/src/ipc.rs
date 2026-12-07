@@ -61,6 +61,10 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
             let channels: Vec<String> = list(a, 0).iter().filter_map(Value::as_str).map(String::from).collect();
             crate::twitch_warm::warm(&channels)
         }
+        "twitch:enhance" => {
+            crate::twitch::set_enhance(&str_arg(a, 0));
+            Value::Null
+        }
         "twitch:warmed" => crate::twitch_warm::warmed(&str_arg(a, 0)),
         "twitch:watch" => {
             crate::twitch::watch(app.clone(), &str_arg(a, 0), &str_arg(a, 1)).await?;

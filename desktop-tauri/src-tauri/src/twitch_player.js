@@ -127,6 +127,14 @@ if (location.hostname === 'player.twitch.tv') {
     // fenêtre a sa propre barre.
     const style = document.createElement('style');
     style.textContent = '.video-player__overlay .top-bar, .video-player__overlay > div:has([data-a-target="video-ad-label"]) { display: none !important; }';
+    // Blocage des pubs : pubs « Stream Display Ads » (bandeau en bas, colonne à gauche ou à droite,
+    // « squeezeback ») retirées. Le lecteur y rétrécit la vidéo et la remonte pour laisser la place à
+    // la pub : elle garde tout le cadre.
+    if (/*ADBLOCK*/false) {
+      style.textContent += '[class*="stream-display-ad__"], .pushdown-sda__landscape-upsell { display: none !important; }'
+        + '[class*="video-player--stream-display-ad_"] { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important;'
+        + ' max-width: none !important; max-height: none !important; transform: none !important; transition: none !important; }';
+    }
     // Document encore vide au démarrage : feuille ajoutée dès qu'il a sa racine.
     const addStyle = () => {
       if (!document.documentElement) return false;
@@ -159,6 +167,172 @@ if (location.hostname === 'player.twitch.tv') {
       warmWaiters.delete(e.data.id);
       resolve(typeof e.data.m3u8 === 'string' && e.data.m3u8.startsWith('#EXTM3U') ? e.data.m3u8 : null);
     });
+
+    // --- Amélioration de l'image (réglage « twitchEnhance », donné par la page : twitch.js) ---
+    // La vidéo est redessinée dans un canvas WebGL posé juste au-dessus d'elle (sous les commandes du
+    // lecteur), à la taille de l'écran : débanding (dégradés en escalier du flux compressé) dans les
+    // zones unies, netteté adaptative façon AMD FidelityFX CAS ailleurs, puis un léger tramage. Une
+    // image par image vidéo (requestVideoFrameCallback). Échec de WebGL : la vidéo d'origine reste.
+    const ENHANCE = {
+      light: { sharp: 0.35, threshold: 0.010, radius: 10 },
+      strong: { sharp: 1.0, threshold: 0.018, radius: 16 },
+    };
+    const VERT = '#version 300 es\nin vec2 p; out vec2 uv; void main() { uv = vec2(p.x, -p.y) * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }';
+    const FRAG = `#version 300 es
+      precision highp float;
+      in vec2 uv; out vec4 color;
+      uniform sampler2D tex; uniform vec2 srcSize; uniform float sharp; uniform float threshold; uniform float radius; uniform float seed;
+      float hash(vec2 v) { return fract(sin(dot(v, vec2(12.9898, 78.233)) + seed) * 43758.5453); }
+      vec3 at(vec2 o) { return texture(tex, uv + o / srcSize).rgb; }
+      float range3(vec3 v) { return max(v.r, max(v.g, v.b)); }
+      void main() {
+        // Voisinage 3 × 3 en pixels de la vidéo (lecture bilinéaire : agrandissement inclus).
+        vec3 a = at(vec2(-1, -1)), b = at(vec2(0, -1)), c = at(vec2(1, -1));
+        vec3 d = at(vec2(-1, 0)), e = at(vec2(0, 0)), f = at(vec2(1, 0));
+        vec3 g = at(vec2(-1, 1)), h = at(vec2(0, 1)), i = at(vec2(1, 1));
+        // CAS : poids négatif des voisins d'autant plus faible que le contraste local est fort.
+        vec3 mn = min(min(min(d, e), min(f, b)), h);
+        vec3 mn2 = min(mn, min(min(a, c), min(g, i)));
+        vec3 mx = max(max(max(d, e), max(f, b)), h);
+        vec3 mx2 = max(mx, max(max(a, c), max(g, i)));
+        float contrast = range3(mx2 - mn2);
+        mn += mn2; mx += mx2;
+        vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+        vec3 w = -amp / mix(8.0, 5.0, sharp);
+        vec3 sharpened = clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0);
+        // Débanding : moyenne de 4 points tirés au hasard autour, si tous sont proches du centre.
+        float angle = hash(gl_FragCoord.xy) * 6.2832;
+        float dist = radius * (0.35 + 0.65 * hash(gl_FragCoord.yx + 7.0));
+        vec2 o = vec2(cos(angle), sin(angle)) * dist;
+        vec3 s1 = at(o), s2 = at(-o), s3 = at(vec2(-o.y, o.x)), s4 = at(vec2(o.y, -o.x));
+        float diff = max(max(range3(abs(s1 - e)), range3(abs(s2 - e))), max(range3(abs(s3 - e)), range3(abs(s4 - e))));
+        vec3 smoothed = diff < threshold * 2.0 ? (s1 + s2 + s3 + s4) * 0.25 : e;
+        // Zone unie : image lissée ; détails : image plus nette.
+        vec3 outc = mix(smoothed, sharpened, smoothstep(threshold, threshold * 3.0, contrast));
+        // Tramage d'un demi-niveau (pas de nouvelles marches en 8 bits).
+        outc += (hash(gl_FragCoord.xy + 3.1) - 0.5) / 255.0;
+        color = vec4(outc, 1.0);
+      }`;
+    let enhanceLevel = 'off';
+    let fx = null; // { video, canvas, gl, program, uniforms, handle }
+
+    function compile(gl) {
+      const shader = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+      };
+      const program = gl.createProgram();
+      gl.attachShader(program, shader(gl.VERTEX_SHADER, VERT));
+      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FRAG));
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+      gl.useProgram(program);
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(program, 'p');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      const u = {};
+      for (const name of ['srcSize', 'sharp', 'threshold', 'radius', 'seed']) u[name] = gl.getUniformLocation(program, name);
+      return u;
+    }
+
+    function detach() {
+      if (!fx) return;
+      if (fx.handle && fx.video.cancelVideoFrameCallback) fx.video.cancelVideoFrameCallback(fx.handle);
+      fx.canvas.remove();
+      fx.gl.getExtension('WEBGL_lose_context')?.loseContext();
+      fx = null;
+    }
+
+    // Canvas calé sur la vidéo (même boîte, image « contain ») ; tampon à la taille affichée.
+    function place() {
+      const { video, canvas } = fx;
+      const s = canvas.style;
+      s.left = video.offsetLeft + 'px';
+      s.top = video.offsetTop + 'px';
+      s.width = video.offsetWidth + 'px';
+      s.height = video.offsetHeight + 'px';
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return false;
+      const scale = Math.min(video.offsetWidth / vw, video.offsetHeight / vh) * (window.devicePixelRatio || 1);
+      const w = Math.max(1, Math.min(3840, Math.round(vw * scale)));
+      const h = Math.max(1, Math.min(2160, Math.round(vh * scale)));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      return true;
+    }
+
+    function draw() {
+      if (!fx) return;
+      const { video, gl, u } = fx;
+      fx.handle = 0;
+      try {
+        if (place() && video.readyState >= 2) {
+          const p = ENHANCE[enhanceLevel];
+          gl.viewport(0, 0, fx.canvas.width, fx.canvas.height);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          gl.uniform2f(u.srcSize, video.videoWidth, video.videoHeight);
+          gl.uniform1f(u.sharp, p.sharp);
+          gl.uniform1f(u.threshold, p.threshold);
+          gl.uniform1f(u.radius, p.radius);
+          gl.uniform1f(u.seed, (performance.now() % 1000) / 100);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          fx.canvas.style.visibility = 'visible';
+        }
+      } catch (e) {
+        // Vidéo illisible par WebGL (image d'une autre origine…) : traitement abandonné.
+        note('amélioration de l\'image abandonnée : ' + e.message);
+        enhanceLevel = 'off';
+        return detach();
+      }
+      fx.handle = video.requestVideoFrameCallback ? video.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+    }
+
+    function attach(video) {
+      detach();
+      const canvas = document.createElement('canvas');
+      canvas.setAttribute('data-romcloud', 'enhance');
+      canvas.style.cssText = 'position:absolute;pointer-events:none;object-fit:contain;visibility:hidden;';
+      const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false, desynchronized: true });
+      if (!gl) return note('amélioration de l\'image : pas de WebGL 2');
+      try {
+        fx = { video, canvas, gl, u: compile(gl), handle: 0 };
+      } catch (e) {
+        return note('amélioration de l\'image : ' + e.message);
+      }
+      video.insertAdjacentElement('afterend', canvas);
+      // Vidéo en pause : la dernière image traitée reste ; elle est redessinée à la reprise.
+      video.addEventListener('playing', () => fx && fx.video === video && !fx.handle && draw());
+      draw();
+    }
+
+    // Vidéo remplacée (rechargement du lecteur après une pub) ou niveau changé : canvas refait.
+    function syncEnhance() {
+      const video = document.querySelector('video');
+      if (enhanceLevel === 'off' || !ENHANCE[enhanceLevel] || !video) return detach();
+      if (!fx || fx.video !== video || !fx.canvas.isConnected) attach(video);
+    }
+    setInterval(syncEnhance, 500);
+    window.addEventListener('message', (e) => {
+      if (e.origin !== 'https://tauri.localhost' || !e.data || e.data.romcloud !== 'enhance') return;
+      enhanceLevel = ENHANCE[e.data.level] ? e.data.level : 'off';
+      syncEnhance();
+    });
+    // Niveau demandé à la page au démarrage (puis envoyé par elle à chaque changement).
+    if (window.parent !== window) window.parent.postMessage({ romcloud: 'enhance-request' }, 'https://tauri.localhost');
+    // Suivi (outils de développement).
+    window.__romcloudEnhance = () => ({ level: enhanceLevel, active: !!fx, size: fx ? [fx.canvas.width, fx.canvas.height] : null });
 
     let last = 0;
     window.addEventListener('mousemove', () => {

@@ -35,6 +35,22 @@ fn adblock() -> bool {
     settings::load().get("twitchAdblock").and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// Amélioration de l'image du lecteur (twitch_player.js) : « off », « light » ou « strong ».
+fn enhance() -> &'static str {
+    match settings::get_str("twitchEnhance").as_str() {
+        "off" => "off",
+        "strong" => "strong",
+        _ => "light",
+    }
+}
+
+/// Niveau d'amélioration de l'image choisi dans la fenêtre Twitch (gardé pour les prochains directs).
+pub fn set_enhance(level: &str) {
+    if matches!(level, "off" | "light" | "strong") {
+        settings::save(json!({ "twitchEnhance": level }));
+    }
+}
+
 /// État pour l'interface : Client ID réglé, compte connecté, blocage des pubs.
 pub fn status() -> Value {
     let a = auth();
@@ -238,7 +254,12 @@ const VAFT: &str = include_str!("../vendor/vaft/vaft.user.js");
 const PLAYER: &str = include_str!("twitch_player.js");
 
 pub fn player_script(adblock: bool) -> String {
-    PLAYER.replace("/*VAFT*/", if adblock { VAFT } else { "" })
+    let script = PLAYER.replace("/*VAFT*/", if adblock { VAFT } else { "" });
+    if adblock {
+        script.replace("/*ADBLOCK*/false", "true")
+    } else {
+        script
+    }
 }
 
 /// Arguments de Chromium de la fenêtre Twitch : ceux de Tauri par défaut et lecture sans clic.
@@ -275,6 +296,7 @@ pub async fn watch(app: tauri::AppHandle, channel: &str, title: &str) -> Result<
         "channel": channel,
         "title": if title.trim().is_empty() { channel.clone() } else { title.trim().to_string() },
         "adblock": adblock,
+        "enhance": enhance(),
         "language": settings::language(),
     });
     let window_title = format!("Twitch — {}", config["title"].as_str().unwrap_or(""));
@@ -373,5 +395,6 @@ mod tests {
         assert!(on.contains("TwitchAdSolutions (vaft)"));
         assert!(on.contains("hookWindowWorker();"));
         assert!(!on.contains("/*VAFT*/"));
+        assert!(on.contains("if (true) {") && off.contains("if (/*ADBLOCK*/false) {"));
     }
 }

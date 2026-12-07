@@ -14,10 +14,10 @@
   })();
   const en = cfg.language === 'en';
   const T = en
-    ? { close: '← Back', full: 'Full screen', adblock: 'Ad blocking (vaft)', rail: 'Other live streams', fav: 'Followed', viewers: (n) => `${n} viewers`,
-        hint: (k) => `◀ ▶ choose · ${k.A} / Enter watch · ${k.B} / Esc back · ${k.START} / F11 full screen` }
-    : { close: '← Retour', full: 'Plein écran', adblock: 'Pubs bloquées (vaft)', rail: 'Autres directs', fav: 'Suivie', viewers: (n) => `${n} spectateurs`,
-        hint: (k) => `◀ ▶ choisir · ${k.A} / Entrée regarder · ${k.B} / Échap retour · ${k.START} / F11 plein écran` };
+    ? { close: '← Back', full: 'Full screen', fx: { off: 'Picture: original', light: 'Picture: light', strong: 'Picture: strong' }, adblock: 'Ad blocking (vaft)', rail: 'Other live streams', fav: 'Followed', viewers: (n) => `${n} viewers`,
+        hint: (k) => `◀ ▶ choose · ${k.A} / Enter watch · ${k.B} / Esc back · ${k.Y} / I picture · ${k.START} / F11 full screen` }
+    : { close: '← Retour', full: 'Plein écran', fx: { off: 'Image : d’origine', light: 'Image : légère', strong: 'Image : forte' }, adblock: 'Pubs bloquées (vaft)', rail: 'Autres directs', fav: 'Suivie', viewers: (n) => `${n} spectateurs`,
+        hint: (k) => `◀ ▶ choisir · ${k.A} / Entrée regarder · ${k.B} / Échap retour · ${k.Y} / I image · ${k.START} / F11 plein écran` };
   const $ = (id) => document.getElementById(id);
   const ipc = (channel, ...args) => window.__TAURI__.core.invoke('ipc', { channel, args }).catch(() => null);
   const current = (cfg.channel || '').toLowerCase();
@@ -38,7 +38,7 @@
     if (next === family) return;
     family = next;
     const k = {};
-    for (const b of ['A', 'B', 'START']) k[b] = Pad.buttonLabel(family, b);
+    for (const b of ['A', 'B', 'Y', 'START']) k[b] = Pad.buttonLabel(family, b);
     $('hint').textContent = T.hint(k);
   }
   setFamily(Pad.padFamily([...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean)?.id));
@@ -53,6 +53,27 @@
 
   const close = () => ipc('twitch:close');
   const fullscreen = () => ipc('twitch:fullscreen');
+  // Amélioration de l'image (netteté CAS et débanding, faite dans le lecteur : twitch_player.js) :
+  // d'origine, légère ou forte ; le choix est gardé pour les prochains directs.
+  const LEVELS = ['off', 'light', 'strong'];
+  let enhance = LEVELS.includes(cfg.enhance) ? cfg.enhance : 'light';
+  const sendEnhance = () => player.contentWindow?.postMessage({ romcloud: 'enhance', level: enhance }, 'https://player.twitch.tv');
+  function paintEnhance() {
+    $('fxBtn').textContent = T.fx[enhance];
+    $('fxBtn').classList.toggle('on', enhance !== 'off');
+  }
+  function cycleEnhance() {
+    enhance = LEVELS[(LEVELS.indexOf(enhance) + 1) % LEVELS.length];
+    paintEnhance();
+    sendEnhance();
+    ipc('twitch:enhance', enhance);
+    // Rechargement de la page (autre direct) : niveau gardé aussi dans ses réglages.
+    try {
+      sessionStorage.setItem('twitch', JSON.stringify({ ...cfg, enhance }));
+    } catch {}
+  }
+  paintEnhance();
+  $('fxBtn').onclick = cycleEnhance;
   $('closeBtn').onclick = close;
   $('fullBtn').onclick = fullscreen;
 
@@ -72,6 +93,7 @@
   window.addEventListener('message', async (e) => {
     if (e.origin !== 'https://player.twitch.tv' || !e.data) return;
     if (e.data.romcloud === 'activity') wake();
+    if (e.data.romcloud === 'enhance-request') sendEnhance();
     if (e.data.romcloud === 'warm-request' && e.source) {
       // Une fois par direct ouvert : au premier démarrage du lecteur seulement. Un rechargement du
       // lecteur (fin d'une pause pub) ne démarre pas sur une session déjà lue (il resterait à
@@ -111,10 +133,18 @@
     reveal();
   }
 
+  // Carte choisie centrée en faisant défiler le carrousel seul. Pas de scrollIntoView : carrousel
+  // masqué (glissé sous le bas de l'écran), il faisait défiler toute la page, lecteur compris (image
+  // remontée d'un tiers, noir en dessous).
   function reveal() {
-    const el = $('railTrack').children[sel];
-    if (el) el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    const track = $('railTrack');
+    const el = track.children[sel];
+    if (el) track.scrollTo({ left: el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2, behavior: 'smooth' });
   }
+  // Page jamais défilée (sécurité : focus ou autre défilement imprévu).
+  window.addEventListener('scroll', () => {
+    if (document.scrollingElement.scrollTop || document.scrollingElement.scrollLeft) document.scrollingElement.scrollTo(0, 0);
+  });
 
   function select(i) {
     if (!streams.length) return;
@@ -164,6 +194,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') close();
     else if (e.key === 'F11') fullscreen();
+    else if (e.key === 'i' || e.key === 'I') cycleEnhance();
     else if (e.key === 'ArrowLeft') move(-1);
     else if (e.key === 'ArrowRight') move(1);
     else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') wake();
@@ -184,6 +215,7 @@
   const ACTIONS = {
     0: () => (isIdle() ? wake() : watch(sel)),
     1: close,
+    3: cycleEnhance,
     9: fullscreen,
     12: wake,
     13: wake,
