@@ -168,7 +168,20 @@
    * Image de fond d'un jeu (bannière, fiche) : son image de fond scrapée (fanart, en grand), sinon sa
    * première capture, sinon sa jaquette.
    */
-  const backdropUrl = (game) => mediaUrl(game, 'background') || mediaUrl(game, 'screenshot', 'medium') || mediaUrl(game, 'boxart', 'medium');
+  const backdropUrl = (game) => mediaUrl(game, 'background') || mediaUrl(game, 'screenshot') || mediaUrl(game, 'boxart', 'medium');
+
+  /**
+   * Image de fond en plein écran : capture d'origine (la version « medium », 800 px, étirée sur un
+   * écran 1440p ou 4K était floue), avec la version réduite, déjà en cache, en fond du temps qu'elle
+   * arrive (même cadrage : object-fit et background-size « cover »).
+   */
+  function backdropImg(game) {
+    const url = backdropUrl(game);
+    if (!url) return '';
+    const preview = !mediaUrl(game, 'background') && mediaUrl(game, 'screenshot', 'medium');
+    const style = preview ? ` style="background: url(&quot;${esc(preview)}&quot;) center / cover no-repeat"` : '';
+    return `<img src="${esc(url)}" alt=""${style}>`;
+  }
 
   /** Image du système, en vignette (cartes des systèmes, pastilles). */
   function systemImageUrl(system) {
@@ -2305,8 +2318,7 @@
     markSelectedCard(game.id);
     // Accueil et recherche : dégradé du fond à la couleur du système du jeu mis en avant.
     if (rootScreen()) homeGradient(systemById(game.systemId)?.color || null);
-    const shot = backdropUrl(game);
-    $('#backdrop').innerHTML = shot ? `<img src="${esc(shot)}" alt="">` : '';
+    $('#backdrop').innerHTML = backdropImg(game);
     if ($('#backdropBg')) $('#backdropBg').innerHTML = $('#backdrop').innerHTML;
     renderHomeHero(hero, game, statusOf(game, ctx.downloaded));
   }
@@ -3458,10 +3470,9 @@
     }
     // Image du jeu affichée tout de suite, à sa place définitive : l'écran précédent (carrousel, qui
     // a déjà perdu ses classes) ne reste pas visible, décalé, pendant la lecture des informations.
-    const bg = backdropUrl(game);
     // Arrivée sur la fiche (pas un réaffichage) : focus sur le bouton principal une fois affichée.
     const arriving = !$(`.gsheet[data-game="${game.id}"]`, main);
-    if (arriving) main.innerHTML = `<div class="detail gsheet" data-game="${game.id}"><div class="gs-bg">${bg ? `<img src="${esc(bg)}" alt="">` : ''}</div></div>`;
+    if (arriving) main.innerHTML = `<div class="detail gsheet" data-game="${game.id}"><div class="gs-bg">${backdropImg(game)}</div></div>`;
     const downloaded = new Set(await call(rc.library.downloaded, [system], [game]));
     const multiDisc = downloaded.size > 0 && (game.parts || []).some((p) => p.kind === 'disc');
     const [emu, localPath, missingBios, emulators, command, localResume, online, history, issues, discs] = await Promise.all([
@@ -3583,7 +3594,7 @@
     const facts = gameFacts(game);
 
     main.innerHTML = `<div class="detail gsheet" data-game="${game.id}">
-      <div class="gs-bg">${backdropUrl(game) ? `<img src="${esc(backdropUrl(game))}" alt="">` : ''}</div>
+      <div class="gs-bg">${backdropImg(game)}</div>
       <div class="gs-top">
         <section class="gs-left">
           <div class="kicker"><span class="sys">${esc(system.shortname.toUpperCase())}</span>${seconds ? `<span>${esc(t('home.playtime', { time: formatDuration(seconds) }))}</span>` : ''}</div>
