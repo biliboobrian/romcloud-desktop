@@ -867,6 +867,9 @@ body.pad-input:not(.osk-open) .toasts { bottom: 60px; }
 .hint-btn.pad-ps.b-x { color: #f28ad4; font-size: 13px; }
 .hint-btn.pad-ps.b-y { color: #3fd3a6; font-size: 13px; }
 .hint-btn.pad-ps.b-lb, .hint-btn.pad-ps.b-rb, .hint-btn.pad-ps.b-start { font-size: 11px; color: #fff; background: #3a3d46; box-shadow: none; }
+/* Manette Nintendo : lettres blanches sur boutons sombres (A et B, X et Y inversés). */
+.hint-btn.pad-nintendo { background: #2b2d33; color: #fff; box-shadow: inset 0 0 0 1px #4a4d57; }
+.hint-btn.pad-nintendo.b-lb, .hint-btn.pad-nintendo.b-rb, .hint-btn.pad-nintendo.b-start { background: #3a3d46; box-shadow: none; font-size: 13px; }
 
 /* ---------------------------------------------------------------------------
    Écran de démarrage, écran de lancement, menu rapide, retour d'un jeu, effets réduits
@@ -945,6 +948,11 @@ body.lite .backdrop, body.lite .gs-bg { mask-image: none !important; -webkit-mas
 .tw-name { font-weight: 600; margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .tw-meta { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .tw-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+/* YouTube : mêmes cartes que Twitch, durée en bas à droite, rouge YouTube. */
+.yt-dur { position: absolute; bottom: 8px; right: 8px; background: #000c; color: #fff; font-size: 12px; font-weight: 600; padding: 1px 6px; border-radius: 4px; }
+.yt-intro .yt-logo { color: #ff0033; }
+.yt-blocker { color: #ff7a7a; }
+.yt-uri { color: #ff7a7a; }
 .tw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px 18px; padding: 24px 28px; }
 .tw-grid .tw-card { width: auto; }
 .tw-uri { font-size: 20px; font-weight: 600; color: #bf94ff; }

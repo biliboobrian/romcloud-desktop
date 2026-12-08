@@ -35,6 +35,11 @@ fn defaults() -> Map<String, Value> {
         "navSounds": true,
         // Fenêtre Twitch : image retraitée (netteté CAS et débanding) : off / light / strong.
         "twitchEnhance": "light",
+        // YouTube : bloqueur intégré (pubs, Shorts masqués, passages SponsorBlock sautés : catégories).
+        "youtubeAdblock": true,
+        "youtubeHideShorts": true,
+        "youtubeSponsorBlock": false,
+        "youtubeSponsorCategories": ["sponsor", "selfpromo", "interaction"],
     });
     match value {
         Value::Object(map) => map,

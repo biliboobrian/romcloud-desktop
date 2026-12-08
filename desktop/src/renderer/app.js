@@ -58,6 +58,8 @@
     appUpdate: { searching: false, result: null }, // Mise à jour de RomCloud cherchée depuis À propos
     // Twitch : état du compte (twitch:status), listes de l'écran, recherche de chaînes.
     twitch: { status: null, followed: [], streams: [], games: [], results: null, query: '', loading: false, error: null, loadedAt: 0 },
+    // YouTube : état du compte Google (youtube:status), rangées de l'écran, recherche (InnerTube).
+    youtube: { status: null, rows: {}, results: null, query: '', loading: false, error: null, loadedAt: 0 },
     devices: { sound: null, wifi: null, bluetooth: null, screens: null, btFound: null, busy: {}, error: null }, // Son, Wi-Fi, Bluetooth (mode console)
   };
 
@@ -329,7 +331,7 @@
    * Onglets parcourus avec L / R à la manette, en boucle : Accueil, Systèmes, Paramètres, Lobby
    * (le lobby rejoint, sinon la fenêtre des lobbies) et Profil (sa fenêtre, par-dessus l'écran).
    */
-  const PAD_TABS = ['home', 'systems', 'twitch', 'settings', 'lobby', 'profile'];
+  const PAD_TABS = ['home', 'systems', 'twitch', 'youtube', 'settings', 'lobby', 'profile'];
   let padTabModal = null; // fenêtre ouverte par L / R : 'profile'
 
   /** Onglet affiché ; null si une autre fenêtre est ouverte (confirmation…) : L / R n'y font rien. */
@@ -401,14 +403,14 @@
     $('#modalRoot').innerHTML = '';
     closeSetup();
     $('#banners').innerHTML = '';
-    $('#backBtn').classList.toggle('hidden', rootScreen() || S.route.name === 'twitch');
+    $('#backBtn').classList.toggle('hidden', rootScreen() || S.route.name === 'twitch' || S.route.name === 'youtube');
     // Accueil et Systèmes gardent « immersive » : chacun le règle lui-même (pas d'état intermédiaire).
     document.body.classList.remove('game-screen', 'settings-screen');
     if (!rootScreen()) document.body.classList.remove('immersive');
     applySystemColor();
     paintMainNav();
     if (S.route.name !== 'game') stopPads();
-    ({ home: renderHome, systems: renderSystems, games: renderGames, game: renderGame, settings: renderSettings, lobby: renderLobby, storage: renderStorage, twitch: renderTwitch, twitchGame: renderTwitchGame })[S.route.name]();
+    ({ home: renderHome, systems: renderSystems, games: renderGames, game: renderGame, settings: renderSettings, lobby: renderLobby, storage: renderStorage, twitch: renderTwitch, twitchGame: renderTwitchGame, youtube: renderYoutube })[S.route.name]();
   }
 
   /**
@@ -417,7 +419,7 @@
    */
   function paintMainNav() {
     const name = S.route.name;
-    const current = name === 'home' ? 'home' : name === 'systems' || name === 'games' ? 'systems' : isTwitchRoute() ? 'twitch' : null;
+    const current = name === 'home' ? 'home' : name === 'systems' || name === 'games' ? 'systems' : isTwitchRoute() ? 'twitch' : name === 'youtube' ? 'youtube' : null;
     for (const el of $$('[data-nav]')) {
       const on = el.dataset.nav === current;
       el.classList.toggle('current', on);
@@ -571,6 +573,7 @@
   function openSearch() {
     // Écran Twitch : recherche de chaînes.
     if (S.route.name === 'twitch' && $('#twSearch')) return $('#twSearch').focus();
+    if (S.route.name === 'youtube' && $('#ytSearch')) return $('#ytSearch').focus();
     // Écran d'un système : la loupe affiche le champ de recherche de ses jeux.
     const gameSearch = S.route.name === 'games' && $('#gameSearch');
     if (gameSearch) {
@@ -1305,6 +1308,10 @@
     if (!card || (active && active !== document.body && active.isConnected)) return;
     if (!card.hasAttribute('tabindex')) card.tabIndex = -1;
     card.focus({ preventScroll: true });
+    // Sa rangée sous la bannière, comme à la manette : la carte sélectionnée ne reste pas hors de l'écran.
+    const row = card.closest('.carousel .row');
+    const head = $('#main .carousel-head');
+    if (row && head && (S.shell.active || document.body.classList.contains('pad-nav'))) $('#main').scrollTop = Math.max(0, row.offsetTop - head.offsetHeight);
   }
 
   /**
@@ -1668,6 +1675,320 @@
       S.settings = await call(rc.settings.save, { twitchAdblock: flipSwitch(e.currentTarget) });
       S.twitch.status = await call(rc.twitch.status).catch(() => S.twitch.status);
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // YouTube : nouvelles vidéos des abonnements, vidéos aimées, tendances (compte Google, API
+  // officielle), recherche sans compte (InnerTube) ; lecture dans une fenêtre à part (youtube.html),
+  // avec le bloqueur intégré (pubs, Shorts, SponsorBlock ; voir youtube.rs).
+  // ---------------------------------------------------------------------------
+
+  let youtubePoll = 0; // connexion en cours : vérification du code
+  const YT_SPONSOR_CATEGORIES = ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'preview', 'music_offtopic', 'filler'];
+
+  /** « il y a 3 jours » d'une date ISO. */
+  function ytAgo(iso) {
+    const ms = Date.parse(iso || '');
+    if (!ms) return '';
+    const s = (ms - Date.now()) / 1000;
+    const rtf = new Intl.RelativeTimeFormat(window.I18N.language, { numeric: 'auto' });
+    for (const [unit, size] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) {
+      if (Math.abs(s) >= size) return rtf.format(Math.round(s / size), unit);
+    }
+    return rtf.format(0, 'minute');
+  }
+
+  function ytCard(v, row, i) {
+    const views = v.views != null ? t('youtube.views', { n: twitchViewers(v.views) }) : v.viewsText || '';
+    const when = v.publishedText || ytAgo(v.published);
+    return `<button class="tw-card yt-card" data-yt-row="${esc(row)}" data-yt-i="${i}">
+      <div class="tw-thumb">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : ''}
+        ${v.live ? `<span class="tw-live">${esc(t('twitch.live'))}</span>` : ''}${v.duration ? `<span class="yt-dur">${esc(v.duration)}</span>` : ''}</div>
+      <div class="tw-name yt-title">${esc(v.title)}</div>
+      <div class="tw-meta">${esc(v.channel || '')}</div>
+      <div class="tw-desc">${esc([views, when].filter(Boolean).join(' · '))}</div>
+    </button>`;
+  }
+
+  /** Champ « Regarder une vidéo » : adresse youtube.com / youtu.be ou identifiant. */
+  const youtubeWatchForm = () => `<form class="tw-watch" id="ytWatchForm">
+      <input type="text" id="ytVideo" placeholder="${esc(t('youtube.videoPh'))}" autocomplete="off" spellcheck="false">
+      <button class="btn" type="submit">${icon('play', 18)} ${esc(t('twitch.watch'))}</button>
+    </form>`;
+
+  /** Vidéo [i] de la rangée [row] ouverte, la rangée en carrousel ; ou une adresse ([input]). */
+  async function youtubeWatch(row, i, input = '') {
+    const list = row ? (row === 'results' ? S.youtube.results : S.youtube.rows[row]) || [] : [];
+    try {
+      await call(rc.youtube.watch, input, list, i);
+    } catch (e) {
+      toast(errorText(e), { type: 'error' });
+    }
+  }
+
+  function bindYoutube(root) {
+    for (const track of $$('.row-track', root)) bindTrackDrag(track);
+    for (const el of $$('[data-yt-row]', root)) el.onclick = () => youtubeWatch(el.dataset.ytRow, Number(el.dataset.ytI));
+    const form = $('#ytWatchForm', root);
+    if (form) {
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const value = $('#ytVideo', form).value.trim();
+        if (value) youtubeWatch(null, 0, value);
+      };
+    }
+    $('[data-yt-login]', root)?.addEventListener('click', youtubeLogin);
+    $('[data-yt-setup]', root)?.addEventListener('click', () => openSettingsSection('youtube'));
+  }
+
+  /** Rangées de l'écran YouTube (compte connecté), relues au plus toutes les 5 min sauf [force]. */
+  async function loadYoutube(force = false) {
+    const yt = S.youtube;
+    yt.status = await call(rc.youtube.status).catch(() => yt.status);
+    if (!yt.status?.signedIn) {
+      paintYoutube();
+      return promptExpiredYoutube();
+    }
+    if (!force && yt.loadedAt && Date.now() - yt.loadedAt < 300_000) return paintYoutube();
+    yt.loading = true;
+    yt.error = null;
+    paintYoutube();
+    const safe = (p) => p.catch((e) => {
+      yt.error = errorText(e);
+      return null;
+    });
+    const [feed, liked, popular, gaming] = await Promise.all([
+      safe(call(rc.youtube.feed, force)), safe(call(rc.youtube.liked)), safe(call(rc.youtube.popular, '')), safe(call(rc.youtube.popular, '20')),
+    ]);
+    yt.rows = { feed: feed || [], liked: liked || [], popular: popular || [], gaming: gaming || [] };
+    yt.loading = false;
+    yt.loadedAt = yt.error ? 0 : Date.now();
+    yt.status = await call(rc.youtube.status).catch(() => yt.status);
+    paintYoutube();
+    if (!yt.status?.signedIn) promptExpiredYoutube();
+  }
+
+  /** Session expirée (accès retiré, application Google en mode test) : connexion rouverte, une fois. */
+  function promptExpiredYoutube() {
+    const yt = S.youtube;
+    if (!yt.status?.expired || yt.expiredPrompted || S.route.name !== 'youtube' || $('#ytLoginState')) return;
+    yt.expiredPrompted = true;
+    toast(t('youtube.signedOut'));
+    youtubeLogin();
+  }
+
+  function renderYoutube() {
+    document.body.classList.remove('immersive');
+    setTopbar({
+      title: '',
+      center: `<input type="search" class="search-box" id="ytSearch" placeholder="${esc(t('youtube.searchPh'))}" value="${esc(S.youtube.query)}">`,
+      right: `<button class="icon-btn" id="refreshBtn" title="${esc(t('app.refresh'))}">${icon('refresh')}</button>${settingsBtn()}`,
+    });
+    $('#refreshBtn').onclick = () => loadYoutube(true);
+    const box = $('#ytSearch');
+    let timer = 0;
+    box.oninput = () => {
+      clearTimeout(timer);
+      S.youtube.query = box.value;
+      if (!box.value.trim()) {
+        S.youtube.results = null;
+        return paintYoutube();
+      }
+      timer = setTimeout(() => youtubeSearch(box.value), 500);
+    };
+    box.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        clearTimeout(timer);
+        youtubeSearch(box.value);
+      }
+    };
+    paintYoutube();
+    loadYoutube();
+  }
+
+  async function youtubeSearch(query) {
+    if (!query.trim()) return;
+    const results = await call(rc.youtube.search, query).catch((e) => {
+      toast(errorText(e), { type: 'error' });
+      return null;
+    });
+    if (results && S.youtube.query === query) {
+      S.youtube.results = results;
+      paintYoutube();
+    }
+  }
+
+  function paintYoutube() {
+    if (S.route.name !== 'youtube') return;
+    const yt = S.youtube;
+    const st = yt.status;
+    const main = $('#main');
+    const focus = focusMemo();
+    if (!st) {
+      main.innerHTML = `<div class="centered"><p>${esc(t('app.loading'))}</p></div>`;
+      return;
+    }
+    const row = (key, title, items, empty = '') => `<section class="row tw-row"><h3>${esc(title)}${items.length ? ` <span class="count">· ${items.length}</span>` : ''}</h3>
+      ${items.length ? `<div class="row-track">${items.map((v, i) => ytCard(v, key, i)).join('')}</div>` : `<p class="muted tw-empty">${esc(empty)}</p>`}</section>`;
+    const results = yt.results ? row('results', t('youtube.results', { q: yt.query }), yt.results, t('youtube.noResults')) : '';
+    const badges = [st.adblock && t('youtube.adblockOn'), st.hideShorts && t('youtube.shortsHidden'), st.sponsorBlock && 'SponsorBlock'].filter(Boolean).join(' · ');
+    if (!st.signedIn) {
+      main.innerHTML = `<div class="tw-page">
+        <div class="centered tw-intro yt-intro">
+          <div class="tw-logo yt-logo">YouTube</div>
+          <p>${esc(t(st.configured ? 'youtube.signInText' : 'youtube.setupText'))}</p>
+          ${st.configured ? `<button class="btn primary big" data-yt-login>${esc(t('youtube.signIn'))}</button>` : `<button class="btn primary big" data-yt-setup>${esc(t('youtube.setup'))}</button>`}
+          <p class="muted">${esc(t('youtube.orVideo'))}</p>
+          ${youtubeWatchForm()}
+        </div>
+        ${results}
+      </div>`;
+      bindYoutube(main);
+      restoreFocus(focus);
+      return;
+    }
+    const r = yt.rows;
+    const loading = yt.loading ? t('app.loading') : '';
+    main.innerHTML = `<div class="tw-page">
+      <div class="tw-head"><span class="muted">${esc(t('youtube.signedInAs', { name: st.name || '' }))}${badges ? ` · <span class="yt-blocker">${esc(badges)}</span>` : ''}</span>
+        <span class="grow"></span>${youtubeWatchForm()}</div>
+      ${yt.error ? `<p class="tw-error">${esc(yt.error)}</p>` : ''}
+      ${results}
+      ${row('feed', t('youtube.feed'), r.feed || [], loading || t('youtube.noFeed'))}
+      ${row('liked', t('youtube.liked'), r.liked || [], loading)}
+      ${row('popular', t('youtube.popular'), r.popular || [], loading)}
+      ${(r.gaming || []).length ? row('gaming', t('youtube.gaming'), r.gaming) : ''}
+    </div>`;
+    bindYoutube(main);
+    restoreFocus(focus);
+  }
+
+  /** Connexion par code d'appareil de Google : code à saisir sur google.com/device. */
+  async function youtubeLogin() {
+    let login;
+    try {
+      login = await call(rc.youtube.loginStart);
+    } catch (e) {
+      return toast(errorText(e), { type: 'error' });
+    }
+    const stop = () => clearTimeout(youtubePoll);
+    const root = modal({
+      title: t('youtube.signInTitle'),
+      body: `<div class="pair-panel">
+          ${login.qr ? `<div class="pair-qr">${login.qr}</div>` : ''}
+          <div class="pair-text">
+            ${login.qr ? `<h4>${esc(t('youtube.qrTitle'))}</h4><p>${esc(t('youtube.qrText'))}</p>` : ''}
+            <p class="tw-uri yt-uri">${esc(login.uri.replace(/^https:\/\//, ''))}</p>
+            <p class="muted">${esc(t('twitch.signInStep2'))}</p>
+            <p class="tw-code">${esc(login.userCode)}</p>
+            <p class="muted small" id="ytLoginState">${esc(t('twitch.signInWaiting'))}</p>
+          </div>
+        </div>`,
+      buttons: [
+        ...(S.shell.active ? [] : [{ label: t('twitch.openBrowser'), kind: 'ghost', left: true, keepOpen: true, onClick: () => rc.shell.openExternal(login.uri) }]),
+        { label: t('app.cancel'), kind: 'ghost', onClick: stop },
+      ],
+    });
+    if (login.qr) $('.modal', root).classList.add('wide');
+    const deadline = Date.now() + login.expiresIn * 1000;
+    const tick = async () => {
+      if (!root.innerHTML || !$('#ytLoginState')) return;
+      if (Date.now() > deadline) {
+        $('#ytLoginState').textContent = t('youtube.loginExpired');
+        return;
+      }
+      try {
+        const r = await call(rc.youtube.loginPoll);
+        if (!r.pending) {
+          root.innerHTML = '';
+          S.youtube.status = r;
+          toast(t('youtube.signedInAs', { name: r.name || '' }));
+          if (S.route.name === 'settings') renderSettings();
+          return loadYoutube(true);
+        }
+      } catch (e) {
+        if ($('#ytLoginState')) $('#ytLoginState').textContent = errorText(e);
+        return;
+      }
+      youtubePoll = setTimeout(tick, Math.max(2, login.interval) * 1000);
+    };
+    stop();
+    youtubePoll = setTimeout(tick, Math.max(2, login.interval) * 1000);
+  }
+
+  /** Paramètres → YouTube : client OAuth (projet Google Cloud), compte, bloqueur intégré. */
+  function youtubeSettingsHtml() {
+    const s = S.settings;
+    const st = S.youtube.status || {};
+    const cats = new Set(Array.isArray(s.youtubeSponsorCategories) ? s.youtubeSponsorCategories : ['sponsor', 'selfpromo', 'interaction']);
+    const sponsorOn = Boolean(s.youtubeSponsorBlock);
+    return `<div class="set-card">
+        <label class="set-field">${esc(t('youtube.clientId'))}<input type="text" id="ytClientId" value="${esc(s.youtubeClientId || '')}" autocomplete="off" spellcheck="false"></label>
+        <label class="set-field">${esc(t('youtube.clientSecret'))}<input type="password" id="ytClientSecret" value="${esc(s.youtubeClientSecret || '')}" autocomplete="off" spellcheck="false"></label>
+        <p class="set-hint">${esc(t('youtube.clientHint'))}</p>
+        <div class="line"><button class="btn" id="ytClientSave">${esc(t('app.save'))}</button>
+          <button class="btn ghost" id="ytConsole">${icon('open', 18)} console.cloud.google.com</button></div>
+      </div>
+      <div class="set-card rows">
+        ${settingRow(t('youtube.account'), st.signedIn ? t('youtube.signedInAs', { name: st.name || '' }) : t('twitch.signedOutHint'),
+          st.signedIn ? `<button class="btn" id="ytLogout">${esc(t('twitch.signOut'))}</button>` : `<button class="btn primary" id="ytLogin"${st.configured ? '' : ' disabled'}>${esc(t('youtube.signIn'))}</button>`)}
+      </div>
+      <h2 class="set-sub">${esc(t('youtube.blocker'))}</h2>
+      <div class="set-card rows">
+        ${settingRow(t('youtube.adblock'), t('youtube.adblockHint'), switchHtml('ytAdblock', s.youtubeAdblock !== false, t('youtube.adblock')))}
+        ${settingRow(t('youtube.hideShorts'), t('youtube.hideShortsHint'), switchHtml('ytHideShorts', s.youtubeHideShorts !== false, t('youtube.hideShorts')))}
+        ${settingRow(t('youtube.sponsorBlock'), t('youtube.sponsorBlockHint'), switchHtml('ytSponsor', sponsorOn, t('youtube.sponsorBlock')))}
+      </div>
+      <div class="set-card rows${sponsorOn ? '' : ' hidden'}" id="ytCats">
+        ${YT_SPONSOR_CATEGORIES.map((c) => settingRow(t(`youtube.cat.${c}`), t(`youtube.catHint.${c}`), switchHtml(`ytCat_${c}`, cats.has(c), t(`youtube.cat.${c}`)))).join('')}
+      </div>
+      <p class="set-hint">${esc(t('youtube.blockerWarning'))}</p>`;
+  }
+
+  async function bindYoutubeSettings() {
+    const refresh = async () => {
+      S.youtube.status = await call(rc.youtube.status).catch(() => S.youtube.status);
+      S.youtube.loadedAt = 0;
+      renderSettings();
+    };
+    if (!S.youtube.status) return refresh();
+    $('#ytConsole').onclick = () => rc.shell.openExternal('https://console.cloud.google.com/apis/credentials');
+    $('#ytClientSave').onclick = async () => {
+      S.settings = await call(rc.settings.save, { youtubeClientId: $('#ytClientId').value.trim(), youtubeClientSecret: $('#ytClientSecret').value.trim() });
+      toast(t('settings.saved'));
+      refresh();
+    };
+    $('#ytLogin')?.addEventListener('click', youtubeLogin);
+    $('#ytLogout')?.addEventListener('click', async () => {
+      S.youtube.status = await call(rc.youtube.logout).catch(() => S.youtube.status);
+      Object.assign(S.youtube, { rows: {}, results: null, loadedAt: 0 });
+      renderSettings();
+    });
+    const flipSwitch = (el) => {
+      const on = el.getAttribute('aria-checked') !== 'true';
+      el.setAttribute('aria-checked', String(on));
+      return on;
+    };
+    const saved = async (patch) => {
+      S.settings = await call(rc.settings.save, patch);
+      S.youtube.status = await call(rc.youtube.status).catch(() => S.youtube.status);
+      // Listes relues (Shorts masqués ou non).
+      S.youtube.loadedAt = 0;
+    };
+    $('#ytAdblock').onclick = (e) => saved({ youtubeAdblock: flipSwitch(e.currentTarget) });
+    $('#ytHideShorts').onclick = (e) => saved({ youtubeHideShorts: flipSwitch(e.currentTarget) });
+    $('#ytSponsor').onclick = (e) => {
+      const on = flipSwitch(e.currentTarget);
+      $('#ytCats').classList.toggle('hidden', !on);
+      saved({ youtubeSponsorBlock: on });
+    };
+    for (const c of YT_SPONSOR_CATEGORIES) {
+      $(`#ytCat_${c}`).onclick = (e) => {
+        flipSwitch(e.currentTarget);
+        const list = YT_SPONSOR_CATEGORIES.filter((k) => $(`#ytCat_${k}`).getAttribute('aria-checked') === 'true');
+        saved({ youtubeSponsorCategories: list });
+      };
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -4728,7 +5049,7 @@
   }
 
   // Sections des paramètres (colonne de gauche) ; Mode console seulement là où il est possible.
-  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'twitch', 'console', 'sound', 'wifi', 'bluetooth', 'screens', 'winupdate', 'about'];
+  const SETTINGS_SECTIONS = ['server', 'display', 'storage', 'emulators', 'keyboard', 'twitch', 'youtube', 'console', 'sound', 'wifi', 'bluetooth', 'screens', 'winupdate', 'about'];
 
   /** Interrupteur (rôle switch) : piste colorée et pastille à droite quand il est actif. */
   const switchHtml = (id, on, label, disabled = false) => `<button class="switch" role="switch" id="${id}" aria-checked="${on}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}><span></span></button>`;
@@ -4812,6 +5133,7 @@
         <div class="line"><button class="btn" id="keysReset">${esc(t('settings.keyReset'))}</button></div>` : '',
       console: shellSettingsHtml(),
       twitch: twitchSettingsHtml(),
+      youtube: youtubeSettingsHtml(),
       winupdate: `<div id="wuPanel">${winUpdateHtml()}</div>`,
       sound: '<div id="devPanel"></div>',
       wifi: '<div id="devPanel"></div>',
@@ -4850,6 +5172,7 @@
     };
     if (section === 'server') bindServerSettings();
     if (section === 'twitch') bindTwitchSettings();
+    if (section === 'youtube') bindYoutubeSettings();
     if (section === 'display') {
       // Appliqué tout de suite : listes de jeux rechargées à la prochaine ouverture d'un système.
       $('#hideUnidentified').onclick = async (e) => {
@@ -6163,12 +6486,12 @@
   hintsBar.setAttribute('aria-hidden', 'true');
   document.body.append(hintsBar);
   // Boutons dessinés selon la manette qui sert (gamepad.js : body data-pad) : Xbox par défaut,
-  // PlayStation (✕ ○ □ △, L1 / R1, Options) pour une manette Sony.
-  const padFamily = () => (document.body.dataset.pad === 'ps' ? 'ps' : 'xbox');
+  // PlayStation (✕ ○ □ △, L1 / R1, Options) pour une manette Sony, Nintendo (B A Y X, L / R, +).
+  const padFamily = () => (['ps', 'nintendo'].includes(document.body.dataset.pad) ? document.body.dataset.pad : 'xbox');
   const padLabel = (b) => window.RomCloudGamepad.buttonLabel(padFamily(), b);
   const hintBtn = (b) => {
     const family = padFamily();
-    const text = b === 'START' ? (family === 'ps' ? '≡' : '☰') : padLabel(b);
+    const text = b === 'START' ? ({ ps: '≡', nintendo: '+' }[family] || '☰') : padLabel(b);
     return `<span class="hint-btn b-${b.toLowerCase()} pad-${family}">${text}</span>`;
   };
 
@@ -6179,7 +6502,7 @@
     if (el?.closest('[data-card]')) list.push(['A', t('hint.play')], ['X', t('hint.details')]);
     else if (el?.closest('[data-system]')) list.push(['A', t('hint.open')]);
     else list.push(['A', t('hint.select')]);
-    if (!rootScreen() && S.route.name !== 'twitch') list.push(['B', t('hint.back')]);
+    if (!rootScreen() && S.route.name !== 'twitch' && S.route.name !== 'youtube') list.push(['B', t('hint.back')]);
     list.push(['Y', t('hint.search')], ['LB', t('hint.tabs')]);
     if (S.shell.active) list.push(['START', t('hint.menu')]);
     return list;
@@ -6276,11 +6599,34 @@
     $('#navHome').textContent = t('nav.home');
     $('#navSystems').textContent = t('nav.systems');
     $('#navTwitch').textContent = t('nav.twitch');
+  $('#navYoutube').textContent = t('nav.youtube');
     paintProfileButtons();
   }
   paintTopbarTexts();
   // Navigation à la manette ; touches rappelées à la première utilisation.
   const padNav = window.RomCloudGamepad.start();
+  // Fabricants des manettes vues comme des manettes Xbox (XInput) : une PS3 par un pilote XInput
+  // affiche ✕ ○ □ △.
+  if (rc.console?.padVendors) call(rc.console.padVendors).then((v) => padNav.setXinputVendors(v)).catch(() => {});
+  rc.console?.onPadVendors?.((v) => padNav.setXinputVendors(v));
+  // Manette au fabricant inconnu (branchée ou premier appui) : ses boutons sont demandés, une fois.
+  document.addEventListener('padask', ({ detail }) => {
+    // Autre fenêtre ouverte, manettes lues par la page : demandé un peu plus tard.
+    if ($('#modalRoot').innerHTML || $('#setupRoot').innerHTML || document.body.classList.contains('pad-capture')) {
+      return setTimeout(() => document.dispatchEvent(new CustomEvent('padask', { detail })), 3000);
+    }
+    const name = /xinput/i.test(detail.id) ? '' : String(detail.id).replace(/\s*\(.*$/, '').trim();
+    const option = (f) => `<option value="${f}"${f === detail.family ? ' selected' : ''}>${esc(t(`pad.family_${f}`))}</option>`;
+    const root = modal({
+      title: t('pad.askTitle'),
+      body: `<p>${esc(name ? t('pad.askTextName', { name }) : t('pad.askText'))}</p>
+        <label class="set-field">${esc(t('pad.askLabel'))}<select id="padFamilyPick">${['xbox', 'ps', 'nintendo'].map(option).join('')}</select></label>
+        <p class="muted small">${esc(t('pad.askHint'))}</p>`,
+      buttons: [{ label: t('pad.askOk'), kind: 'primary', onClick: () => padNav.chooseFamily(detail.key, pick.value) }],
+    });
+    const pick = $('#padFamilyPick', root);
+    pick.focus();
+  });
   // Clavier virtuel sur les champs de texte : en mode console, ou quand la manette sert.
   window.RomCloudOsk.init({
     enabled: () => Boolean(S.shell.active) || document.body.classList.contains('pad-input'),
@@ -6295,7 +6641,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && $('#modalRoot').innerHTML) $('#modalRoot').innerHTML = '';
     else if (e.key === 'Escape' && (setup || exePopup)) closeSetup();
-    else if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !rootScreen() && S.route.name !== 'twitch' && !e.target.matches('input')) back();
+    else if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !rootScreen() && S.route.name !== 'twitch' && S.route.name !== 'youtube' && !e.target.matches('input')) back();
   });
   // Bouton « précédent » de la souris (bouton 3) : fenêtre ouverte fermée, sinon retour, là où la
   // flèche de retour est affichée ; bouton « suivant » (bouton 4) : clic sur ce qui est sous le

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "youtube",
+  "description": "Fenêtre YouTube (page youtube.html seulement ; les cadres de YouTube, distants, n'ont pas accès aux commandes) : fermeture et plein écran.",
+  "windows": ["youtube"],
+  "permissions": ["core:event:default"]
+}

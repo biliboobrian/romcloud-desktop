@@ -17,21 +17,43 @@
   const REPEAT_DELAY = 400;
   const REPEAT_RATE = 110;
 
+  /** Familles de manettes (boutons affichés) d'après le fabricant (identifiant USB). */
+  const VENDOR_FAMILIES = { '045e': 'xbox', '054c': 'ps', '057e': 'nintendo' };
+  const FAMILIES = ['xbox', 'ps', 'nintendo'];
+  const hex = (v) => Number(v).toString(16).padStart(4, '0');
+
   /**
-   * Famille d'une manette d'après le nom donné par le navigateur (Gamepad.id) : « ps » pour une
-   * manette PlayStation (fabricant Sony 054c, DualSense, DualShock), sinon « xbox » (Xbox et toute
-   * manette inconnue : boutons affichés à la Xbox par défaut).
+   * Famille sûre d'une manette d'après le nom donné par le navigateur (Gamepad.id) : « xbox »,
+   * « ps » ou « nintendo » selon son fabricant (Microsoft 045e, Sony 054c, Nintendo 057e), sinon
+   * null (fabricant inconnu). Manette XInput (« Xbox 360 Controller (XInput …) ») : le navigateur ne
+   * donne pas son fabricant ; [xinputVendors] (fabricants des manettes XInput branchées, relevés par
+   * l'application) le donne s'ils sont tous de la même famille (PS3 par un pilote XInput : Sony).
    */
-  function padFamily(id) {
+  function detectFamily(id, xinputVendors = null) {
     const name = String(id || '').toLowerCase();
-    if (/vendor:\s*054c|054c-|dualsense|dualshock|playstation|ps[345] controller/.test(name)) return 'ps';
-    return 'xbox';
+    if (/dualsense|dualshock|playstation|ps[345] controller/.test(name)) return 'ps';
+    if (/xinput/.test(name)) {
+      if (!xinputVendors) return null;
+      const families = new Set(xinputVendors.map((v) => VENDOR_FAMILIES[hex(v)] || null));
+      return families.size === 1 ? [...families][0] : null;
+    }
+    const vendor = /vendor:\s*([0-9a-f]{4})/.exec(name) || /^([0-9a-f]{4})-[0-9a-f]{4}-/.exec(name);
+    return (vendor && VENDOR_FAMILIES[vendor[1]]) || null;
   }
 
-  /** Nom affiché du bouton [button] (A, B, X, Y, LB, RB, START de la disposition Xbox) pour [family]. */
+  /** Famille d'une manette : la famille sûre, sinon « xbox » (boutons affichés à la Xbox par défaut). */
+  function padFamily(id, xinputVendors = null) {
+    return detectFamily(id, xinputVendors) || 'xbox';
+  }
+
+  /**
+   * Nom affiché du bouton [button] (A, B, X, Y, LB, RB, START de la disposition standard, celle de la
+   * Xbox) pour [family]. Nintendo : A et B, X et Y inversés (bouton du bas = B).
+   */
   const LABELS = {
     xbox: { A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'LB', RB: 'RB', START: 'Start' },
     ps: { A: '✕', B: '○', X: '□', Y: '△', LB: 'L1', RB: 'R1', START: 'Options' },
+    nintendo: { A: 'B', B: 'A', X: 'Y', Y: 'X', LB: 'L', RB: 'R', START: '+' },
   };
   function buttonLabel(family, button) {
     return (LABELS[family] || LABELS.xbox)[button] || button;
@@ -288,14 +310,62 @@
     // Famille de la manette qui sert (body data-pad = « xbox » ou « ps », évènement « padfamily ») :
     // la dernière qui a bougé, sinon la première branchée ; Xbox tant qu'aucune n'est connue.
     let family = null;
+    let lastPadId = null;
     function setFamily(next) {
       if (next === family) return;
       family = next;
       document.body.dataset.pad = next;
+      // Famille de la manette qui sert, reprise par la fenêtre Twitch (même origine, twitch.js).
+      if (lastPadId) try { localStorage.setItem('romcloud.padFamily', next); } catch {}
       document.dispatchEvent(new CustomEvent('padfamily', { detail: next }));
     }
     setFamily('xbox');
     let familyKnown = false;
+
+    // Famille pas sûre (fabricant inconnu) : demandée une fois (évènement « padask », fenêtre de
+    // choix dans app.js), retenue pour cette manette (localStorage).
+    const CHOICES_KEY = 'romcloud.padFamilies';
+    let choices = {};
+    try { choices = JSON.parse(localStorage.getItem(CHOICES_KEY) || '{}') || {}; } catch {}
+    let xinputVendors = null;
+    const asked = new Set();
+    /** Clé d'une manette pour son choix : son nom, ou pour XInput (même nom pour toutes) ses fabricants. */
+    const choiceKey = (id) => (/xinput/i.test(String(id)) ? `xinput:${(xinputVendors || []).map(hex).join(',')}` : String(id || ''));
+    const knownFamily = (id) => detectFamily(id, xinputVendors) || (FAMILIES.includes(choices[choiceKey(id)]) ? choices[choiceKey(id)] : null);
+    function familyFor(id) {
+      const known = knownFamily(id);
+      if (known) return known;
+      ask(id);
+      return 'xbox';
+    }
+    /** Fenêtre de choix, après un court délai : les fabricants XInput relevés juste après le branchement. */
+    function ask(id) {
+      const key = choiceKey(id);
+      if (!id || asked.has(key)) return;
+      asked.add(key);
+      setTimeout(() => {
+        if (knownFamily(id)) {
+          if (lastPadId === id) setFamily(knownFamily(id));
+          return;
+        }
+        document.dispatchEvent(new CustomEvent('padask', { detail: { id, key: choiceKey(id), family } }));
+      }, 2500);
+    }
+
+    /**
+     * Axes vus au repos (près de 0) au moins une fois, par manette : un axe qui ne revient jamais au
+     * centre (gâchette ou axe d'une manette non standard au repos à ±1, stick qui dérive) ne compte
+     * pas. Sinon il défilait la page à chaque image et annulait le défilement vers la rangée choisie.
+     */
+    const centered = new Map();
+    function axis(pad, i) {
+      const value = pad.axes[i] || 0;
+      const key = `${pad.index}|${pad.id}`;
+      let seen = centered.get(key);
+      if (!seen) centered.set(key, (seen = new Set()));
+      if (Math.abs(value) <= DEAD_ZONE) seen.add(i);
+      return seen.has(i) ? value : 0;
+    }
 
     function snapshot() {
       const pressed = new Set();
@@ -304,15 +374,20 @@
       let scrollY = 0;
       for (const pad of navigator.getGamepads()) {
         if (!pad) continue;
-        const moved = pad.buttons.some((b) => b.pressed) || pad.axes.slice(0, 2).some((a) => Math.abs(a) > DEAD_ZONE);
+        const ax = axis(pad, 0);
+        const ay = axis(pad, 1);
+        // Stick droit : seulement sur une manette à disposition standard (axe 3 = stick droit vertical).
+        const as = pad.mapping === 'standard' ? axis(pad, 3) : 0;
+        const moved = pad.buttons.some((b) => b.pressed) || Math.abs(ax) > DEAD_ZONE || Math.abs(ay) > DEAD_ZONE;
         if (moved) {
-          setFamily(padFamily(pad.id));
+          lastPadId = pad.id;
+          setFamily(familyFor(pad.id));
           familyKnown = true;
         }
         pad.buttons.forEach((b, i) => { if (b.pressed) pressed.add(i); });
-        x = Math.abs(pad.axes[0] || 0) > Math.abs(x) ? pad.axes[0] : x;
-        y = Math.abs(pad.axes[1] || 0) > Math.abs(y) ? pad.axes[1] : y;
-        scrollY = Math.abs(pad.axes[3] || 0) > Math.abs(scrollY) ? pad.axes[3] : scrollY;
+        x = Math.abs(ax) > Math.abs(x) ? ax : x;
+        y = Math.abs(ay) > Math.abs(y) ? ay : y;
+        scrollY = Math.abs(as) > Math.abs(scrollY) ? as : scrollY;
       }
       let dir = null;
       if (pressed.has(BTN.UP)) dir = 'up';
@@ -388,7 +463,7 @@
     document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && revive());
 
     window.addEventListener('gamepadconnected', (e) => {
-      if (!familyKnown) setFamily(padFamily(e.gamepad && e.gamepad.id));
+      if (!familyKnown) setFamily(familyFor(e.gamepad && e.gamepad.id));
       if (!announced) {
         announced = true;
         document.dispatchEvent(new CustomEvent('padconnected'));
@@ -421,8 +496,20 @@
     window.addEventListener('mousedown', (e) => { if (!e.target.closest?.('#osk')) document.body.classList.remove('pad-input'); });
     window.addEventListener('keydown', (e) => { if (e.key.length === 1 && !document.activeElement?.closest?.('#osk')) document.body.classList.remove('pad-input'); }, true);
     // Sélection posée par la page (mémoire du focus) : même défilement qu'à la manette.
-    return { focus };
+    /** Fabricants des manettes XInput branchées (relevés par l'application), appliqués tout de suite. */
+    function setXinputVendors(vendors) {
+      xinputVendors = Array.isArray(vendors) ? vendors : null;
+      if (lastPadId) setFamily(familyFor(lastPadId));
+    }
+    /** Famille choisie dans la fenêtre « padask » pour la manette [key], retenue. */
+    function chooseFamily(key, next) {
+      if (!FAMILIES.includes(next)) return;
+      choices[key] = next;
+      try { localStorage.setItem(CHOICES_KEY, JSON.stringify(choices)); } catch {}
+      if (lastPadId) setFamily(familyFor(lastPadId));
+    }
+    return { focus, setXinputVendors, chooseFamily };
   }
 
-  return { pickTarget, nearest, start, padFamily, buttonLabel };
+  return { pickTarget, nearest, start, padFamily, detectFamily, buttonLabel };
 });

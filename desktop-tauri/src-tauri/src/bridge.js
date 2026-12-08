@@ -79,6 +79,19 @@
 
   window.romcloud = {
     settings: { get: call('settings:get'), save: call('settings:save') },
+    youtube: {
+      status: call('youtube:status'),
+      loginStart: call('youtube:loginStart'),
+      loginPoll: call('youtube:loginPoll'),
+      logout: call('youtube:logout'),
+      feed: call('youtube:feed'),
+      liked: call('youtube:liked'),
+      popular: call('youtube:popular'),
+      search: call('youtube:search'),
+      watch: call('youtube:watch'),
+      close: call('youtube:close'),
+      onClosed: on('youtube:closed'),
+    },
     twitch: {
       status: call('twitch:status'),
       loginStart: call('twitch:loginStart'),
@@ -170,7 +183,7 @@
     wifi: { state: call('wifi:state'), connect: call('wifi:connect'), disconnect: call('wifi:disconnect'), forget: call('wifi:forget') },
     display: { state: call('display:state'), setMode: call('display:setMode'), revert: call('display:revert'), setPrimary: call('display:setPrimary'), setScale: call('display:setScale'), setTopology: call('display:setTopology') },
     autologon: { state: call('autologon:state'), enable: call('autologon:enable'), disable: call('autologon:disable') },
-    console: { windows: call('console:windows'), focusWindow: call('console:focusWindow'), closeWindow: call('console:closeWindow'), resumeGame: call('console:resumeGame'), quitGame: call('console:quitGame'), gameBar: call('console:gameBar'), setGameBar: call('console:setGameBar'),
+    console: { windows: call('console:windows'), focusWindow: call('console:focusWindow'), closeWindow: call('console:closeWindow'), resumeGame: call('console:resumeGame'), quitGame: call('console:quitGame'), gameBar: call('console:gameBar'), setGameBar: call('console:setGameBar'), padVendors: call('console:padVendors'), onPadVendors: on('console:padVendors'),
       onGameMenu: on('console:gameMenu'), onPad: on('console:pad'), onPadBattery: on('console:padBattery'), onWindowAppeared: on('console:windowAppeared'),
       onGuide: on('console:guide'), onIdle: on('console:idle'), onGameRunning: on('console:gameRunning') },
     files: { list: call('files:list') },

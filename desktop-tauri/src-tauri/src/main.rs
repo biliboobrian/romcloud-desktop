@@ -43,6 +43,7 @@ mod storage;
 mod title_bar;
 mod twitch;
 mod twitch_warm;
+mod youtube;
 mod updater;
 mod vita3k;
 mod wifi;
@@ -79,6 +80,13 @@ fn main() {
             if twitch::is_window(window.label()) {
                 if let tauri::WindowEvent::Destroyed = event {
                     twitch::on_closed(window.app_handle());
+                }
+                return;
+            }
+            // Fenêtre YouTube fermée : retour à l'interface.
+            if youtube::is_window(window.label()) {
+                if let tauri::WindowEvent::Destroyed = event {
+                    youtube::on_closed(window.app_handle());
                 }
                 return;
             }

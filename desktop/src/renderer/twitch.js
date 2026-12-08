@@ -41,8 +41,14 @@
     for (const b of ['A', 'B', 'Y', 'START']) k[b] = Pad.buttonLabel(family, b);
     $('hint').textContent = T.hint(k);
   }
-  setFamily(Pad.padFamily([...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean)?.id));
-  window.addEventListener('gamepadconnected', (e) => setFamily(Pad.padFamily(e.gamepad.id)));
+  // Fabricant inconnu (manette XInput…) : la famille retenue par la fenêtre principale (gamepad.js).
+  const guess = (id) => {
+    let stored = null;
+    try { stored = localStorage.getItem('romcloud.padFamily'); } catch {}
+    return Pad.detectFamily(id) || (['xbox', 'ps', 'nintendo'].includes(stored) ? stored : 'xbox');
+  };
+  setFamily(guess([...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean)?.id));
+  window.addEventListener('gamepadconnected', (e) => setFamily(guess(e.gamepad.id)));
 
   // Lecteur : lecture immédiate avec le son (qualité maximale imposée par le script injecté).
   const player = document.createElement('iframe');
@@ -228,7 +234,7 @@
     const pressed = new Set();
     for (const pad of navigator.getGamepads ? navigator.getGamepads() : []) {
       if (!pad) continue;
-      if (pad.buttons.some((b) => b.pressed)) setFamily(Pad.padFamily(pad.id));
+      if (pad.buttons.some((b) => b.pressed)) setFamily(guess(pad.id));
       pad.buttons.forEach((b, i) => b.pressed && pressed.add(i));
       const x = pad.axes[0] || 0;
       if (x < -0.6) pressed.add(14);

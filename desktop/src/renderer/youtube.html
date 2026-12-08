@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <!-- Fenêtre YouTube : lecteur intégré officiel de YouTube (cadre distant, sans accès aux commandes de
+       RomCloud), commandes à la manette et carrousel de la liste ; script local seulement. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://yt3.ggpht.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://sponsor.ajay.app">
+  <title>YouTube</title>
+  <link rel="stylesheet" href="youtube.css">
+</head>
+<body>
+  <div id="player"></div>
+  <div id="error" class="hidden"><p id="errorText"></p><p id="errorHint"></p></div>
+  <header id="bar">
+    <button id="closeBtn" class="yt-btn"></button>
+    <div id="heading"><span id="title"></span><span id="channel"></span></div>
+    <span class="grow"></span>
+    <span id="badges"></span>
+    <button id="fullBtn" class="yt-btn"></button>
+  </header>
+  <div id="toast" class="hidden"></div>
+  <footer id="bottom">
+    <div id="progress"><div id="progressFill"></div><div id="progressSegs"></div></div>
+    <div id="status"><span id="time"></span><span id="hint"></span></div>
+    <div id="rail">
+      <div id="railTitle"></div>
+      <div id="railTrack"></div>
+    </div>
+  </footer>
+  <script src="gamepad.js"></script>
+  <script src="youtube.js"></script>
+</body>
+</html>

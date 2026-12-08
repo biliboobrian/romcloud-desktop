@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { pickTarget, nearest, padFamily, buttonLabel } = require('../src/renderer/gamepad');
+const { pickTarget, nearest, padFamily, detectFamily, buttonLabel } = require('../src/renderer/gamepad');
 
 const box = (id, left, top, width = 100, height = 100) => ({ id, rect: { left, top, width, height } });
 
@@ -41,13 +41,27 @@ test('famille de la manette : PlayStation reconnue, Xbox par défaut', () => {
   assert.equal(padFamily('Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)'), 'ps');
   assert.equal(padFamily('054c-05c4-Wireless Controller'), 'ps');
   assert.equal(padFamily('Xbox 360 Controller (XInput STANDARD GAMEPAD)'), 'xbox');
-  assert.equal(padFamily('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)'), 'xbox');
+  assert.equal(padFamily('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)'), 'nintendo');
   assert.equal(padFamily(''), 'xbox');
   assert.equal(padFamily(undefined), 'xbox');
+});
+
+test('famille sûre : fabricant connu, sinon null (fenêtre de choix)', () => {
+  assert.equal(detectFamily('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)'), 'xbox');
+  assert.equal(detectFamily('8BitDo Pro 2 (STANDARD GAMEPAD Vendor: 2dc8 Product: 6006)'), null);
+  // XInput : fabricants relevés par l'application (PS3 par DsHidMini : Sony).
+  const xinput = 'Xbox 360 Controller (XInput STANDARD GAMEPAD)';
+  assert.equal(detectFamily(xinput), null);
+  assert.equal(detectFamily(xinput, [0x054c]), 'ps');
+  assert.equal(detectFamily(xinput, [0x045e]), 'xbox');
+  assert.equal(detectFamily(xinput, [0x045e, 0x054c]), null);
+  assert.equal(detectFamily(xinput, [0x2dc8]), null);
+  assert.equal(detectFamily(xinput, []), null);
 });
 
 test('noms des boutons selon la manette', () => {
   assert.deepEqual(['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].map((b) => buttonLabel('ps', b)), ['✕', '○', '□', '△', 'L1', 'R1', 'Options']);
   assert.deepEqual(['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].map((b) => buttonLabel('xbox', b)), ['A', 'B', 'X', 'Y', 'LB', 'RB', 'Start']);
+  assert.deepEqual(['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].map((b) => buttonLabel('nintendo', b)), ['B', 'A', 'Y', 'X', 'L', 'R', '+']);
   assert.equal(buttonLabel('inconnue', 'A'), 'A');
 });

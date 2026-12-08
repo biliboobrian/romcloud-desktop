@@ -78,6 +78,28 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
             crate::twitch::toggle_fullscreen(&app);
             Value::Null
         }
+        // YouTube : connexion Google, listes (API Data, flux RSS, recherche InnerTube), fenêtre du
+        // lecteur (voir youtube.rs).
+        "youtube:status" => crate::youtube::status(),
+        "youtube:loginStart" => crate::youtube::login_start().await?,
+        "youtube:loginPoll" => crate::youtube::login_poll().await?,
+        "youtube:logout" => crate::youtube::logout().await,
+        "youtube:feed" => crate::youtube::feed(arg(a, 0).as_bool().unwrap_or(false)).await?,
+        "youtube:liked" => crate::youtube::liked().await?,
+        "youtube:popular" => crate::youtube::popular(&str_arg(a, 0)).await?,
+        "youtube:search" => crate::youtube::search(&str_arg(a, 0)).await?,
+        "youtube:watch" => {
+            crate::youtube::watch(app.clone(), &str_arg(a, 0), list(a, 1), arg(a, 2).as_u64().unwrap_or(0) as usize).await?;
+            Value::Null
+        }
+        "youtube:close" => {
+            crate::youtube::close(&app);
+            Value::Null
+        }
+        "youtube:fullscreen" => {
+            crate::youtube::toggle_fullscreen(&app);
+            Value::Null
+        }
         "settings:save" => {
             settings::save(arg(a, 0));
             settings::view()
@@ -310,6 +332,7 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
         "console:resumeGame" => crate::console::resume_game()?,
         "console:quitGame" => crate::console::quit_game()?,
         "console:gameBar" => json!(crate::console::guide_opens_game_bar()),
+        "console:padVendors" => crate::console::xinput_vendors(),
         "console:setGameBar" => crate::console::set_guide_opens_game_bar(arg(a, 0).as_bool().unwrap_or(true))?,
         "files:list" => {
             let path = str_arg(a, 0);

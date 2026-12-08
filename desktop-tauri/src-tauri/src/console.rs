@@ -255,11 +255,19 @@ mod imp {
 
     /// Liste des manettes Sony et Nintendo mise à jour ; [announce] : arrivées et départs signalés.
     fn refresh_raw(known: &mut Vec<Raw>, announce: bool) {
-        use windows::Gaming::Input::{GameControllerSwitchPosition, RawGameController};
+        use windows::Gaming::Input::{Gamepad, GameControllerSwitchPosition, RawGameController};
         let Ok(all) = RawGameController::RawGameControllers() else { return };
         let mut seen = Vec::new();
+        let mut xinput_vendors: Vec<u16> = Vec::new();
         for ctrl in all {
             let vendor = ctrl.HardwareVendorId().unwrap_or(0);
+            // Manette vue comme une manette Xbox (XInput) : lue par XInput, pas ici. Son fabricant est
+            // relevé pour l'interface (le navigateur n'y voit qu'une « Xbox 360 Controller ») : une
+            // manette Sony passée par un pilote XInput (PS3 avec DsHidMini, SCP…) garde le sien.
+            if Gamepad::FromGameController(&ctrl).is_ok() {
+                xinput_vendors.push(vendor);
+                continue;
+            }
             if vendor != SONY && vendor != NINTENDO {
                 continue;
             }
@@ -283,6 +291,14 @@ mod imp {
             }
             keep
         });
+        xinput_vendors.sort_unstable();
+        xinput_vendors.dedup();
+        let mut known = super::XINPUT_VENDORS.lock().unwrap();
+        if known.as_ref() != Some(&xinput_vendors) {
+            *known = Some(xinput_vendors.clone());
+            drop(known);
+            crate::events::emit("console:padVendors", json!(xinput_vendors));
+        }
     }
 
     /// Boutons Guide / Back / Start de [r] (masque XInput) ; vrai en second si la manette a bougé.
@@ -643,6 +659,16 @@ mod imp {
     pub fn kill_tree(_: u32) -> bool {
         false
     }
+}
+
+/// Fabricants (identifiants USB) des manettes XInput branchées, relevés par la surveillance des
+/// manettes ; None avant le premier relevé.
+static XINPUT_VENDORS: Mutex<Option<Vec<u16>>> = Mutex::new(None);
+
+/// Fabricants des manettes que le navigateur voit comme des manettes Xbox (XInput), pour choisir les
+/// boutons affichés ; null tant qu'ils ne sont pas connus (ou hors Windows).
+pub fn xinput_vendors() -> Value {
+    json!(*XINPUT_VENDORS.lock().unwrap())
 }
 
 /// Surveillance des manettes et des fenêtres, démarrée une fois avec l'application.
