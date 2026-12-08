@@ -1933,6 +1933,10 @@
         ${settingRow(t('youtube.account'), st.signedIn ? t('youtube.signedInAs', { name: st.name || '' }) : t('twitch.signedOutHint'),
           st.signedIn ? `<button class="btn" id="ytLogout">${esc(t('twitch.signOut'))}</button>` : `<button class="btn primary" id="ytLogin"${st.configured ? '' : ' disabled'}>${esc(t('youtube.signIn'))}</button>`)}
       </div>
+      <h2 class="set-sub">${esc(t('twitch.enhance'))}</h2>
+      <div class="set-card rows">
+        ${settingRow(t('twitch.enhance'), t('youtube.enhanceHint'), `<select id="ytEnhance">${['off', 'light', 'strong'].map((v) => `<option value="${v}"${(s.youtubeEnhance || 'light') === v ? ' selected' : ''}>${esc(t(`twitch.enhance_${v}`))}</option>`).join('')}</select>`)}
+      </div>
       <h2 class="set-sub">${esc(t('youtube.blocker'))}</h2>
       <div class="set-card rows">
         ${settingRow(t('youtube.adblock'), t('youtube.adblockHint'), switchHtml('ytAdblock', s.youtubeAdblock !== false, t('youtube.adblock')))}
@@ -1974,6 +1978,10 @@
       S.youtube.status = await call(rc.youtube.status).catch(() => S.youtube.status);
       // Listes relues (Shorts masqués ou non).
       S.youtube.loadedAt = 0;
+    };
+    $('#ytEnhance').onchange = async (e) => {
+      S.settings = await call(rc.settings.save, { youtubeEnhance: e.currentTarget.value });
+      toast(t('settings.saved'));
     };
     $('#ytAdblock').onclick = (e) => saved({ youtubeAdblock: flipSwitch(e.currentTarget) });
     $('#ytHideShorts').onclick = (e) => saved({ youtubeHideShorts: flipSwitch(e.currentTarget) });

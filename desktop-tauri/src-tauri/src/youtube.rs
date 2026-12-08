@@ -71,6 +71,22 @@ fn hide_shorts() -> bool {
     flag("youtubeHideShorts", true)
 }
 
+/// Amélioration de l'image du lecteur (youtube_player.js) : « off », « light » ou « strong ».
+fn enhance() -> &'static str {
+    match settings::get_str("youtubeEnhance").as_str() {
+        "off" => "off",
+        "strong" => "strong",
+        _ => "light",
+    }
+}
+
+/// Niveau d'amélioration de l'image choisi dans la fenêtre YouTube (gardé pour les prochaines vidéos).
+pub fn set_enhance(level: &str) {
+    if matches!(level, "off" | "light" | "strong") {
+        settings::save(serde_json::json!({ "youtubeEnhance": level }));
+    }
+}
+
 /// Catégories SponsorBlock à sauter (vide : SponsorBlock coupé).
 fn sponsor_categories() -> Vec<String> {
     if !flag("youtubeSponsorBlock", false) {
@@ -660,6 +676,7 @@ pub async fn watch(app: tauri::AppHandle, input: &str, list: Vec<Value>, index: 
         "index": index,
         "adblock": adblock,
         "sponsor": sponsor_categories(),
+        "enhance": enhance(),
         "language": settings::language(),
     });
     let title = list[index]["title"].as_str().filter(|t| !t.is_empty()).map(|t| format!("YouTube — {t}")).unwrap_or_else(|| "YouTube".into());

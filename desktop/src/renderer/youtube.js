@@ -2,8 +2,9 @@
 // officiel de YouTube (youtube.com/embed, piloté par youtube_player.js injecté dans son cadre), liste
 // de la rangée choisie en carrousel, vidéo suivante à la fin, passages SponsorBlock sautés.
 // Manette : A pause / lecture, ◀ ▶ reculer / avancer de 10 s, LB / RB vidéo précédente / suivante,
-// ▼ carrousel (◀ ▶ choisir, A regarder, ▲ ou B le fermer), X sous-titres, B fermer, Start plein écran.
-// Clavier : Espace / Entrée, ← →, PageHaut / PageBas, ↓ / ↑, C, Échap, F11.
+// ▼ carrousel (◀ ▶ choisir, A regarder, ▲ ou B le fermer), X sous-titres, Y amélioration de l’image,
+// B fermer, Start plein écran.
+// Clavier : Espace / Entrée, ← →, PageHaut / PageBas, ↓ / ↑, C, I, Échap, F11.
 (function () {
   const cfg = (() => {
     try {
@@ -14,15 +15,15 @@
   })();
   const en = cfg.language === 'en';
   const T = en
-    ? { close: '← Back', full: 'Full screen', adblock: 'Ads blocked', sponsor: 'SponsorBlock', rail: 'Up next', skipped: (c) => `Skipped: ${c}`,
+    ? { close: '← Back', full: 'Full screen', fx: { off: 'Picture: original', light: 'Picture: light', strong: 'Picture: strong' }, adblock: 'Ads blocked', sponsor: 'SponsorBlock', rail: 'Up next', skipped: (c) => `Skipped: ${c}`,
         cats: { sponsor: 'sponsor', selfpromo: 'self-promotion', interaction: 'subscribe reminder', intro: 'intro', outro: 'end cards', preview: 'preview', music_offtopic: 'non-music', filler: 'filler' },
         error: 'This video can’t be played here.', errorNext: 'Next video in a few seconds…', errorLast: (k) => `${k.B} / Esc to go back.`,
-        hint: (k) => `${k.A} pause · ◀ ▶ 10 s · ${k.LB} ${k.RB} prev. / next · ▼ list · ${k.X} subtitles · ${k.B} back · ${k.START} full screen`,
+        hint: (k) => `${k.A} pause · ◀ ▶ 10 s · ${k.LB} ${k.RB} prev. / next · ▼ list · ${k.X} subtitles · ${k.Y} picture · ${k.B} back · ${k.START} full screen`,
         railHint: (k) => `◀ ▶ choose · ${k.A} watch · ▲ / ${k.B} close the list` }
-    : { close: '← Retour', full: 'Plein écran', adblock: 'Pubs bloquées', sponsor: 'SponsorBlock', rail: 'À suivre', skipped: (c) => `Passage sauté : ${c}`,
+    : { close: '← Retour', full: 'Plein écran', fx: { off: 'Image : d’origine', light: 'Image : légère', strong: 'Image : forte' }, adblock: 'Pubs bloquées', sponsor: 'SponsorBlock', rail: 'À suivre', skipped: (c) => `Passage sauté : ${c}`,
         cats: { sponsor: 'sponsor', selfpromo: 'autopromotion', interaction: 'rappel d’abonnement', intro: 'intro', outro: 'fin', preview: 'aperçu', music_offtopic: 'hors musique', filler: 'remplissage' },
         error: 'Cette vidéo ne peut pas être lue ici.', errorNext: 'Vidéo suivante dans quelques secondes…', errorLast: (k) => `${k.B} / Échap pour revenir.`,
-        hint: (k) => `${k.A} pause · ◀ ▶ 10 s · ${k.LB} ${k.RB} préc. / suiv. · ▼ liste · ${k.X} sous-titres · ${k.B} retour · ${k.START} plein écran`,
+        hint: (k) => `${k.A} pause · ◀ ▶ 10 s · ${k.LB} ${k.RB} préc. / suiv. · ▼ liste · ${k.X} sous-titres · ${k.Y} image · ${k.B} retour · ${k.START} plein écran`,
         railHint: (k) => `◀ ▶ choisir · ${k.A} regarder · ▲ / ${k.B} fermer la liste` };
   const $ = (id) => document.getElementById(id);
   const ipc = (channel, ...args) => window.__TAURI__.core.invoke('ipc', { channel, args }).catch(() => null);
@@ -41,7 +42,7 @@
   // fabricant est inconnu.
   const Pad = window.RomCloudGamepad;
   let family = null;
-  const keys = () => Object.fromEntries(['A', 'B', 'X', 'LB', 'RB', 'START'].map((b) => [b, Pad.buttonLabel(family, b)]));
+  const keys = () => Object.fromEntries(['A', 'B', 'X', 'Y', 'LB', 'RB', 'START'].map((b) => [b, Pad.buttonLabel(family, b)]));
   function paintHint() {
     $('hint').textContent = (railOpen ? T.railHint : T.hint)(keys());
   }
@@ -89,7 +90,7 @@
     loadSegments(v.id);
     paintRail();
     // Rechargement de la page (autre liste) : vidéo en cours gardée.
-    try { sessionStorage.setItem('youtube', JSON.stringify({ ...cfg, index })); } catch {}
+    try { sessionStorage.setItem('youtube', JSON.stringify({ ...cfg, index, enhance })); } catch {}
   }
 
   // SponsorBlock : passages de la vidéo demandés par préfixe de l'empreinte SHA-256 de son
@@ -132,11 +133,32 @@
     toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 2500);
   }
 
+  // Amélioration de l’image (débanding, FSR 1, faite dans le lecteur : youtube_player.js) : d’origine,
+  // légère ou forte ; le choix est gardé pour les prochaines vidéos.
+  const LEVELS = ['off', 'light', 'strong'];
+  let enhance = LEVELS.includes(cfg.enhance) ? cfg.enhance : 'light';
+  const sendEnhance = () => post({ cmd: 'enhance', level: enhance });
+  function paintEnhance() {
+    $('fxBtn').textContent = T.fx[enhance];
+    $('fxBtn').classList.toggle('on', enhance !== 'off');
+  }
+  function cycleEnhance() {
+    enhance = LEVELS[(LEVELS.indexOf(enhance) + 1) % LEVELS.length];
+    paintEnhance();
+    sendEnhance();
+    ipc('youtube:enhance', enhance);
+    toast(T.fx[enhance]);
+    try { sessionStorage.setItem('youtube', JSON.stringify({ ...cfg, index, enhance })); } catch {}
+  }
+  paintEnhance();
+  $('fxBtn').onclick = cycleEnhance;
+
   let ended = false;
   window.addEventListener('message', (e) => {
     if (e.origin !== ORIGIN || !e.data || e.data.romcloud !== 'yt' || e.source !== frame?.contentWindow) return;
     const d = e.data;
     if (d.type === 'activity') wake();
+    else if (d.type === 'enhance-request') sendEnhance();
     else if (d.type === 'skipped') toast(T.skipped(T.cats[d.category] || d.category));
     else if (d.type === 'error') showError();
     else if (d.type === 'state') {
@@ -249,12 +271,13 @@
     else if (action === 'next') list[index + 1] && play(index + 1);
     else if (action === 'down') openRail(true);
     else if (action === 'captions') post({ cmd: 'captions' });
+    else if (action === 'picture') cycleEnhance();
     else if (action === 'back') close();
     else if (action === 'full') fullscreen();
     else if (action === 'up' && hidden) wake();
   }
 
-  const KEYS = { ' ': 'ok', Enter: 'ok', k: 'ok', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', PageUp: 'prev', PageDown: 'next', c: 'captions', Escape: 'back', F11: 'full' };
+  const KEYS = { ' ': 'ok', Enter: 'ok', k: 'ok', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', PageUp: 'prev', PageDown: 'next', c: 'captions', i: 'picture', Escape: 'back', F11: 'full' };
   document.addEventListener('keydown', (e) => {
     const action = KEYS[e.key] || KEYS[e.key.toLowerCase?.()];
     if (!action) return;
@@ -269,7 +292,7 @@
   }, 0));
 
   // Manette : boutons de la disposition standard ; flèches et stick gauche répétés quand on les tient.
-  const BUTTONS = { 0: 'ok', 1: 'back', 2: 'captions', 4: 'prev', 5: 'next', 9: 'full', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
+  const BUTTONS = { 0: 'ok', 1: 'back', 2: 'captions', 3: 'picture', 4: 'prev', 5: 'next', 9: 'full', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
   const REPEAT = new Set([14, 15]);
   let prev = new Set();
   let held = { key: null, next: 0 };

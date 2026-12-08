@@ -40,6 +40,7 @@ fn defaults() -> Map<String, Value> {
         "youtubeHideShorts": true,
         "youtubeSponsorBlock": false,
         "youtubeSponsorCategories": ["sponsor", "selfpromo", "interaction"],
+        "youtubeEnhance": "light",
     });
     match value {
         Value::Object(map) => map,

@@ -92,6 +92,10 @@ pub async fn ipc(app: tauri::AppHandle, channel: String, args: Vec<Value>) -> st
             crate::youtube::watch(app.clone(), &str_arg(a, 0), list(a, 1), arg(a, 2).as_u64().unwrap_or(0) as usize).await?;
             Value::Null
         }
+        "youtube:enhance" => {
+            crate::youtube::set_enhance(&str_arg(a, 0));
+            Value::Null
+        }
         "youtube:close" => {
             crate::youtube::close(&app);
             Value::Null

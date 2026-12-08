@@ -70,3 +70,4 @@ body.idle #bottom { transform: translateY(100%); opacity: 0; pointer-events: non
   background: #000e; font-size: 16px;
 }
 #errorHint { color: #aaa; font-size: 14px; }
+.yt-btn.on { color: #ffb3ae; }
