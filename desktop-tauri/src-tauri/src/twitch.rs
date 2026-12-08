@@ -23,8 +23,13 @@ static DEVICE: Mutex<Option<String>> = Mutex::new(None);
 /// Arguments de Chromium et blocage des pubs de la fenêtre Twitch ouverte (mêmes : fenêtre réutilisée).
 static OPEN_ARGS: Mutex<Option<String>> = Mutex::new(None);
 
+/// Client ID de l'application Twitch de RomCloud (client public, connexion par code d'appareil :
+/// pas de secret), utilisé quand le réglage « twitchClientId » est vide.
+pub const DEFAULT_CLIENT_ID: &str = "hpmpnwmu81ve9lodvfivhkn86fhvwo";
+
 fn client_id() -> String {
-    settings::get_str("twitchClientId").trim().to_string()
+    let id = settings::get_str("twitchClientId").trim().to_string();
+    if id.is_empty() { DEFAULT_CLIENT_ID.to_string() } else { id }
 }
 
 fn auth() -> Value {
@@ -56,9 +61,11 @@ pub fn status() -> Value {
     let a = auth();
     json!({
         "clientId": !client_id().is_empty(),
+        "defaultClientId": DEFAULT_CLIENT_ID,
         "signedIn": a.get("accessToken").and_then(Value::as_str).is_some_and(|t| !t.is_empty()),
         "login": a.get("login").cloned().unwrap_or(Value::Null),
         "displayName": a.get("displayName").cloned().unwrap_or(Value::Null),
+        "expired": a.get("expired").and_then(Value::as_bool).unwrap_or(false),
         "adblock": adblock(),
     })
 }
@@ -98,9 +105,12 @@ pub async fn login_start() -> Result<Value> {
         return Err(twitch_error(status, &body));
     }
     *DEVICE.lock().unwrap() = body["device_code"].as_str().map(String::from);
+    let uri = body["verification_uri"].as_str().unwrap_or("https://www.twitch.tv/activate");
     Ok(json!({
         "userCode": body["user_code"],
-        "uri": body["verification_uri"],
+        "uri": uri,
+        // Lien scanné au téléphone : il contient déjà le code (device-code=…), il reste « Autoriser ».
+        "qr": crate::account::qr_svg(uri),
         "interval": body["interval"].as_u64().unwrap_or(5),
         "expiresIn": body["expires_in"].as_u64().unwrap_or(1800),
     }))
@@ -144,6 +154,7 @@ fn save_tokens(tokens: &Value, extra: Value) {
         _ => serde_json::Map::new(),
     };
     if let Some(t) = tokens.get("access_token") {
+        a.remove("expired");
         a.insert("accessToken".into(), t.clone());
     }
     if let Some(t) = tokens.get("refresh_token") {
@@ -172,8 +183,9 @@ async fn refresh() -> Result<()> {
     }
     let (status, body) = form("token", &[("client_id", &client_id()), ("grant_type", "refresh_token"), ("refresh_token", &refresh)]).await?;
     if !status.is_success() {
-        // Jeton révoqué (mot de passe changé, application retirée sur twitch.tv) : déconnecté.
-        settings::save(json!({ "twitchAuth": null }));
+        // Jeton révoqué (mot de passe changé, application retirée sur twitch.tv) : déconnecté,
+        // « expired » gardé pour rouvrir tout de suite la fenêtre de connexion.
+        settings::save(json!({ "twitchAuth": { "expired": true } }));
         return Err(AppError::new("twitch.signedOut", json!({})));
     }
     save_tokens(&body, json!({}));

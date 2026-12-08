@@ -247,7 +247,7 @@ fn pair_content(code: &str) -> String {
 }
 
 /// QR code en SVG (noir sur blanc, marge comprise), vide si le contenu ne tient pas.
-fn qr_svg(content: &str) -> String {
+pub fn qr_svg(content: &str) -> String {
     use qrcode::render::svg;
     match qrcode::QrCode::new(content.as_bytes()) {
         Ok(code) => code.render::<svg::Color>().min_dimensions(256, 256).quiet_zone(true).dark_color(svg::Color("#000000")).light_color(svg::Color("#ffffff")).build(),

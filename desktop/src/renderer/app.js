@@ -1412,7 +1412,10 @@
   async function loadTwitch(force = false) {
     const tw = S.twitch;
     tw.status = await call(rc.twitch.status).catch(() => tw.status);
-    if (!tw.status?.signedIn) return paintTwitch();
+    if (!tw.status?.signedIn) {
+      paintTwitch();
+      return promptExpiredTwitch();
+    }
     if (!force && tw.loadedAt && Date.now() - tw.loadedAt < 60_000) return paintTwitch();
     tw.loading = true;
     tw.error = null;
@@ -1426,12 +1429,22 @@
     // Jeton révoqué : état relu (déconnecté).
     tw.status = await call(rc.twitch.status).catch(() => tw.status);
     paintTwitch();
+    if (!tw.status?.signedIn) return promptExpiredTwitch();
     // Blocage des pubs : directs proposés préchauffés (pub d'entrée écoulée avant le clic,
     // twitch_warm.rs) ; chaînes suivies puis premiers directs populaires.
     if (tw.status?.adblock) {
       const logins = [...tw.followed, ...tw.streams.slice(0, 12)].map((s) => s.user_login);
       if (logins.length) call(rc.twitch.warm, logins).catch(() => {});
     }
+  }
+
+  /** Session Twitch expirée : fenêtre de connexion (QR code) ouverte d'office, une fois par lancement. */
+  function promptExpiredTwitch() {
+    const tw = S.twitch;
+    if (!tw.status?.expired || tw.expiredPrompted || S.route.name !== 'twitch' || $('#twLoginState')) return;
+    tw.expiredPrompted = true;
+    toast(t('twitch.signedOut'));
+    twitchLogin();
   }
 
   function renderTwitch() {
@@ -1541,18 +1554,26 @@
       return toast(errorText(e), { type: 'error' });
     }
     const stop = () => clearTimeout(twitchPoll);
+    // QR code : le lien contient déjà le code, il ne reste qu'« Autoriser » sur le téléphone.
     const root = modal({
       title: t('twitch.signInTitle'),
-      body: `<p>${esc(t('twitch.signInStep1'))}</p>
-        <p class="tw-uri">${esc(login.uri.replace(/^https:\/\//, '').replace(/\?.*$/, ''))}</p>
-        <p>${esc(t('twitch.signInStep2'))}</p>
-        <p class="tw-code">${esc(login.userCode)}</p>
-        <p class="muted small" id="twLoginState">${esc(t('twitch.signInWaiting'))}</p>`,
+      body: `<div class="pair-panel">
+          ${login.qr ? `<div class="pair-qr">${login.qr}</div>` : ''}
+          <div class="pair-text">
+            ${login.qr ? `<h4>${esc(t('twitch.qrTitle'))}</h4><p>${esc(t('twitch.qrText'))}</p>` : ''}
+            <p class="muted">${esc(t(login.qr ? 'twitch.qrOr' : 'twitch.signInStep1'))}</p>
+            <p class="tw-uri">${esc(login.uri.replace(/^https:\/\//, '').replace(/\?.*$/, ''))}</p>
+            <p class="muted">${esc(t('twitch.signInStep2'))}</p>
+            <p class="tw-code">${esc(login.userCode)}</p>
+            <p class="muted small" id="twLoginState">${esc(t('twitch.signInWaiting'))}</p>
+          </div>
+        </div>`,
       buttons: [
-        { label: t('twitch.openBrowser'), kind: 'ghost', left: true, keepOpen: true, onClick: () => rc.shell.openExternal(login.uri) },
+        ...(S.shell.active ? [] : [{ label: t('twitch.openBrowser'), kind: 'ghost', left: true, keepOpen: true, onClick: () => rc.shell.openExternal(login.uri) }]),
         { label: t('app.cancel'), kind: 'ghost', onClick: stop },
       ],
     });
+    if (login.qr) $('.modal', root).classList.add('wide');
     const deadline = Date.now() + login.expiresIn * 1000;
     const tick = async () => {
       if (!root.innerHTML || !$('#twLoginState')) return; // fenêtre fermée
@@ -1583,7 +1604,7 @@
     const s = S.settings;
     const st = S.twitch.status || {};
     return `<div class="set-card">
-        <label class="set-field">${esc(t('twitch.clientId'))}<input type="text" id="twClientId" value="${esc(s.twitchClientId || '')}" autocomplete="off" spellcheck="false"></label>
+        <label class="set-field">${esc(t('twitch.clientId'))}<input type="text" id="twClientId" value="${esc(s.twitchClientId || '')}" placeholder="${esc(st.defaultClientId || '')}" autocomplete="off" spellcheck="false"></label>
         <p class="set-hint">${esc(t('twitch.clientIdHint'))}</p>
         <div class="line"><button class="btn" id="twClientSave">${esc(t('app.save'))}</button>
           <button class="btn ghost" id="twConsole">${icon('open', 18)} dev.twitch.tv</button></div>
